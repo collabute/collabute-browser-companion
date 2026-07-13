@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Collabute Browser Companion",
+  "version": "0.1.0",
+  "description": "Securely asks Collabute Notetaker to join Google Meet calls you join.",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://api.collabute.ai/*",
+    "https://collabute-gateway-dev.up.railway.app/*"
+  ],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "Collabute Browser Companion", "default_popup": "popup.html" },
+  "content_scripts": [
+    {
+      "matches": ["https://meet.google.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "externally_connectable": {
+    "matches": ["https://collabute.ai/*", "https://www.collabute.ai/*", "https://dev.collabute.ai/*"]
+  }
+}

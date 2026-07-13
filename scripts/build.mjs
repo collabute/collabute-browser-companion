@@ -1,0 +1,12 @@
+import { build } from "esbuild"
+import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
+
+const outdir = "dist"
+const gatewayOrigin = process.env.COLLABUTE_GATEWAY_ORIGIN || "https://api.collabute.ai"
+await rm(outdir, { recursive: true, force: true })
+await mkdir(outdir, { recursive: true })
+await cp("static", outdir, { recursive: true })
+await Promise.all(["background", "content", "popup", "pair"].map((entry) => build({ entryPoints: [`src/${entry}.ts`], bundle: true, format: "esm", target: "chrome120", outfile: `${outdir}/${entry}.js`, define: { __COLLABUTE_GATEWAY_ORIGIN__: JSON.stringify(gatewayOrigin) } })))
+const manifest = await readFile(`${outdir}/manifest.json`, "utf8")
+await writeFile(`${outdir}/manifest.json`, manifest)
+console.log(`Built browser companion for ${gatewayOrigin}`)

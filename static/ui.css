@@ -1,0 +1,12 @@
+:root { color-scheme: dark; font-family: Inter, ui-sans-serif, system-ui, sans-serif; background: #151515; color: #f4f4f5; }
+body { width: 340px; margin: 0; background: #151515; }
+main { padding: 20px; }
+h1 { margin: 0; font-size: 17px; font-weight: 650; }
+p { color: #a1a1aa; font-size: 13px; line-height: 1.45; }
+label { display: block; margin: 16px 0 6px; color: #d4d4d8; font-size: 12px; font-weight: 600; }
+input { box-sizing: border-box; width: 100%; border: 1px solid #3f3f46; border-radius: 8px; background: #202023; color: #fafafa; padding: 10px; font: inherit; }
+button { width: 100%; margin-top: 14px; border: 0; border-radius: 8px; background: #2287ff; color: #06152b; cursor: pointer; font: 600 13px inherit; padding: 10px 12px; }
+button:disabled { cursor: wait; opacity: .6; }
+.status { display: flex; align-items: center; gap: 8px; margin-top: 16px; border: 1px solid #333338; border-radius: 10px; padding: 12px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #47c77b; }.dot.off { background: #777; }
+.error { color: #fb7185; }.hint { margin-top: 14px; font-size: 11px; }
