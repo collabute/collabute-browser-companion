@@ -2,6 +2,8 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { readFile } from "node:fs/promises"
 
+const iconSizes = [16, 32, 48, 128]
+
 test("manifest limits the companion to Google Meet and Collabute APIs", async () => {
   const manifest = JSON.parse(await readFile(new URL("../static/manifest.json", import.meta.url), "utf8"))
   assert.deepEqual(manifest.permissions, ["storage"])
@@ -33,4 +35,13 @@ test("pairing deep links expose only the pairing page to approved Collabute orig
       ],
     },
   ])
+})
+
+test("packaged icons use the Collabute logo at every required size", async () => {
+  await Promise.all(iconSizes.map(async (size) => {
+    const icon = await readFile(new URL(`../static/icons/icon-${size}.png`, import.meta.url))
+    assert.deepEqual(icon.subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+    assert.equal(icon.readUInt32BE(16), size)
+    assert.equal(icon.readUInt32BE(20), size)
+  }))
 })
