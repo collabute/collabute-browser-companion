@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Collabute Browser Companion",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Automatically send Collabute Notetaker to Google Meet calls you join, after you connect your Collabute account.",
   "homepage_url": "https://collabute.ai",
   "icons": {
