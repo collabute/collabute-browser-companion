@@ -28,7 +28,7 @@ The Chrome Web Store publisher must be a Collabute-owned developer account with 
 
 ## Production rollout order
 
-Publish version `0.3.0` in the Chrome Web Store and verify a clean-profile install before deploying the backend disclosure and speaker-observation endpoints. Then deploy the gateway migration, meeting service, web dashboard, and desktop release. The new disclosure intentionally requires existing installations to reconnect before participant names can be accepted.
+Allow the already-submitted version `0.3.0` to finish review and publish. Submit version `0.3.1`, which contains participant speaker labeling, only after `0.3.0` is public. Verify a clean-profile install before enabling the matching backend disclosure and speaker-observation endpoints in production. The new disclosure intentionally requires existing installations to reconnect before participant names can be accepted.
 
 ## Activate the dashboard after approval
 

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Collabute Browser Companion",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Connect Collabute to Google Meet for automatic notetaker capture and participant speaker labels.",
   "homepage_url": "https://collabute.ai",
   "icons": {
