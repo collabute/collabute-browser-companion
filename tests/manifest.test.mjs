@@ -6,7 +6,7 @@ const iconSizes = [16, 32, 48, 128]
 
 test("manifest limits the companion to Google Meet and Collabute APIs", async () => {
   const manifest = JSON.parse(await readFile(new URL("../static/manifest.json", import.meta.url), "utf8"))
-  assert.deepEqual(manifest.permissions, ["storage"])
+  assert.deepEqual(manifest.permissions, ["storage", "alarms"])
   assert.deepEqual(manifest.host_permissions, ["https://api.collabute.ai/*"])
   assert.deepEqual(manifest.content_scripts[0].matches, ["https://meet.google.com/*"])
   assert.equal(manifest.host_permissions.includes("<all_urls>"), false)

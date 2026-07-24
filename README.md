@@ -2,7 +2,9 @@
 
 Chrome/Chromium Manifest V3 companion for Google Meet browser auto-capture.
 
-It pairs using a short-lived dashboard code, stores only a revocable opaque device credential, and reports only the canonical Google Meet URL after the user has joined. It does not request microphone, camera, tabs, webRequest, or broad host permissions.
+It pairs using a short-lived dashboard code, stores a revocable opaque device credential, and reports the canonical Google Meet URL after the user has joined. During the meeting it sends displayed participant names, participant count, and timestamped active-speaker changes so Collabute can label live and saved transcript speakers.
+
+It does not read captions, participant email addresses, meeting audio, video, or chat. Google Meet participant IDs are used only transiently while inspecting the page and never leave the tab. Unsent name events may remain in session-only Chrome storage for bounded delivery retries. The extension does not request microphone, camera, tabs, webRequest, or broad host permissions.
 
 ## Local development
 

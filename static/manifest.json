@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Collabute Browser Companion",
-  "version": "0.2.1",
-  "description": "Automatically send Collabute Notetaker to Google Meet calls you join, after you connect your Collabute account.",
+  "version": "0.3.0",
+  "description": "Connect Collabute to Google Meet for automatic notetaker capture and participant speaker labels.",
   "homepage_url": "https://collabute.ai",
   "icons": {
     "16": "icons/icon-16.png",
@@ -10,7 +10,7 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
-  "permissions": ["storage"],
+  "permissions": ["storage", "alarms"],
   "host_permissions": [
     "https://api.collabute.ai/*"
   ],

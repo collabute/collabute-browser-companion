@@ -18,11 +18,17 @@ Use [`store-listing.md`](./store-listing.md) for the listing copy. The listing m
 
 - state that the extension only works on Google Meet;
 - disclose that it sends the Google Meet URL and a join event to Collabute after the user connects it;
-- state that it does not read meeting audio, video, chat, participants, or page contents;
+- disclose that it sends displayed participant names, participant count, and timestamped active-speaker changes for transcript labeling;
+- state that it does not read captions, participant email addresses, meeting audio, video, chat, or unrelated page contents;
+- state that Google Meet participant IDs remain transient inside the page and are never stored or transmitted;
 - use the live Collabute privacy-policy URL and matching Chrome Web Store privacy disclosures;
 - include a current screenshot and the generated 128px icon.
 
 The Chrome Web Store publisher must be a Collabute-owned developer account with two-step verification enabled. Submit the initial release for review; do not make a public dashboard claim before the item is approved.
+
+## Production rollout order
+
+Publish version `0.3.0` in the Chrome Web Store and verify a clean-profile install before deploying the backend disclosure and speaker-observation endpoints. Then deploy the gateway migration, meeting service, web dashboard, and desktop release. The new disclosure intentionally requires existing installations to reconnect before participant names can be accepted.
 
 ## Activate the dashboard after approval
 
@@ -41,4 +47,6 @@ The ID enables the post-install `chrome-extension://…/pair.html` deep link, wh
 2. Sign in to Collabute and choose **Add notetaker**.
 3. Select **Install from Chrome Web Store**, install the extension, then select **Finish connection**.
 4. Confirm the companion reports as connected and that joining a Google Meet creates the intended capture request.
-5. Confirm disconnect revokes the device credential and stops further capture requests.
+5. Speak from two distinct remote accounts and confirm live and saved transcript segments receive the correct displayed names.
+6. Disable the network briefly, speak again, restore the network, and confirm the session-only queue retries without duplicate transcript labels.
+7. Confirm disconnect revokes the device credential and stops further capture and speaker-observation requests.
