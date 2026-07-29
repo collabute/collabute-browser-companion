@@ -5,9 +5,13 @@ import type {
 
 export interface PreparedSpeakerObservationBatch {
   meetingUrl: string
+  observationSessionId: string
   eventIds: string[]
+  endsMeeting: boolean
   body: {
     meetingUrl: string
+    observationSessionId: string
+    detectorVersion: string
     captureId?: string
     batchId: string
     events: SpeakerObservation[]
@@ -20,22 +24,45 @@ export function prepareSpeakerObservationBatch(
   maximumEvents: number,
 ): PreparedSpeakerObservationBatch | null {
   const meetingUrl = queue[0]?.meetingUrl
-  if (!meetingUrl) return null
+  const observationSessionId = queue[0]?.observationSessionId
+  if (!meetingUrl || !observationSessionId) return null
   const entries = queue
-    .filter((entry) => entry.meetingUrl === meetingUrl)
+    .filter(
+      (entry) =>
+        entry.meetingUrl === meetingUrl &&
+        entry.observationSessionId === observationSessionId,
+    )
     .slice(0, maximumEvents)
   const batchId = entries[0]?.observation.eventId
   if (!batchId) return null
   return {
     meetingUrl,
+    observationSessionId,
     eventIds: entries.map((entry) => entry.observation.eventId),
+    endsMeeting: entries.some((entry) => entry.observation.type === "MEETING_ENDED"),
     body: {
       meetingUrl,
-      ...(captures[meetingUrl] ? { captureId: captures[meetingUrl] } : {}),
+      observationSessionId,
+      detectorVersion: "meet-v2",
+      ...(captures[observationSessionId]
+        ? { captureId: captures[observationSessionId] }
+        : {}),
       batchId,
       events: entries.map((entry) => entry.observation),
     },
   }
+}
+
+export function shouldFlushSpeakerObservationsImmediately(input: {
+  queueLength: number
+  maximumEvents: number
+  observation: Pick<SpeakerObservation, "sequence" | "type">
+}): boolean {
+  return (
+    input.queueLength >= input.maximumEvents ||
+    input.observation.sequence === 1 ||
+    input.observation.type === "MEETING_ENDED"
+  )
 }
 
 export function removeSpeakerObservationBatch(
@@ -47,6 +74,7 @@ export function removeSpeakerObservationBatch(
   return queue.filter(
     (entry) =>
       entry.meetingUrl !== batch.meetingUrl ||
+      entry.observationSessionId !== batch.observationSessionId ||
       !acceptedIds.has(entry.observation.eventId),
   )
 }

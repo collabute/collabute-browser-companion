@@ -8,15 +8,21 @@ import {
   classifySpeakerObservationResponse,
   prepareSpeakerObservationBatch,
   removeSpeakerObservationBatch,
+  shouldFlushSpeakerObservationsImmediately,
 } from "./speaker-queue"
 
 type Message =
   | { type: "PAIR"; code: string }
   | { type: "STATUS" }
-  | { type: "MEETING_JOINED"; meetingUrl: string }
+  | {
+      type: "MEETING_JOINED"
+      meetingUrl: string
+      observationSessionId: string
+    }
   | {
       type: "SPEAKER_OBSERVATION"
       meetingUrl: string
+      observationSessionId: string
       observation: unknown
     }
 
@@ -51,7 +57,7 @@ async function pair(code: string) {
   return { connected: true }
 }
 
-async function reportJoined(meetingUrl: string) {
+async function reportJoined(meetingUrl: string, observationSessionId: string) {
   const current = await config()
   if (!current.credential) return { ignored: true, reason: "not_paired" }
   const eventId = crypto.randomUUID()
@@ -66,7 +72,7 @@ async function reportJoined(meetingUrl: string) {
   const captureId = (data as { captureId?: unknown }).captureId
   if (typeof captureId === "string" && captureId.length > 0 && captureId.length <= 200) {
     const captures = await loadCaptureMap()
-    captures[meetingUrl] = captureId
+    captures[observationSessionId] = captureId
     await chrome.storage.session.set({ [CAPTURES_KEY]: captures })
   }
   return data
@@ -91,14 +97,16 @@ async function loadCaptureMap(): Promise<Record<string, string>> {
   const value = stored[CAPTURES_KEY]
   if (!value || typeof value !== "object" || Array.isArray(value)) return {}
   const captures: Record<string, string> = {}
-  for (const [meetingUrl, captureId] of Object.entries(value)) {
+  for (const [observationSessionId, captureId] of Object.entries(value)) {
     if (
       typeof captureId === "string" &&
       captureId.length > 0 &&
       captureId.length <= 200 &&
-      meetingUrl.startsWith("https://meet.google.com/")
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(
+        observationSessionId,
+      )
     ) {
-      captures[meetingUrl] = captureId
+      captures[observationSessionId] = captureId
     }
   }
   return captures
@@ -145,8 +153,11 @@ async function enqueueSpeakerObservation(envelope: SpeakerObservationEnvelope) {
     queue.push({ ...envelope, queuedAt: Date.now() })
     const boundedQueue = queue.slice(-MAX_QUEUED_EVENTS)
     await chrome.storage.session.set({ [QUEUE_KEY]: boundedQueue })
-    const flushImmediately =
-      boundedQueue.length >= MAX_BATCH_EVENTS || envelope.observation.type === "MEETING_ENDED"
+    const flushImmediately = shouldFlushSpeakerObservationsImmediately({
+      queueLength: boundedQueue.length,
+      maximumEvents: MAX_BATCH_EVENTS,
+      observation: envelope.observation,
+    })
     scheduleFlush(flushImmediately ? 0 : 2_000)
     return { accepted: true, replayed: false }
   })
@@ -202,9 +213,9 @@ async function performFlush(): Promise<void> {
 
   await withQueueMutation(async () => {
     const remaining = removeSpeakerObservationBatch(await loadQueue(), batch)
-    if (policy === "CAPTURE_REJECTED") {
+    if (policy === "CAPTURE_REJECTED" || batch.endsMeeting) {
       const currentCaptures = await loadCaptureMap()
-      delete currentCaptures[meetingUrl]
+      delete currentCaptures[batch.observationSessionId]
       await chrome.storage.session.set({ [CAPTURES_KEY]: currentCaptures })
     }
     if (remaining.length > 0) {
@@ -243,8 +254,12 @@ chrome.runtime.onMessage.addListener((message: Message, _sender, sendResponse) =
       connected: Boolean(value.credential),
       gatewayOrigin: origin(value.gatewayOrigin),
     }))
-  } else if (message?.type === "MEETING_JOINED" && typeof message.meetingUrl === "string") {
-    task = reportJoined(message.meetingUrl)
+  } else if (
+    message?.type === "MEETING_JOINED" &&
+    typeof message.meetingUrl === "string" &&
+    typeof message.observationSessionId === "string"
+  ) {
+    task = reportJoined(message.meetingUrl, message.observationSessionId)
   } else {
     const parsed = parseSpeakerObservationMessage(message)
     task = parsed

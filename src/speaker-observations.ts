@@ -26,6 +26,7 @@ export type SpeakerObservation =
 
 export interface SpeakerObservationEnvelope {
   meetingUrl: string
+  observationSessionId: string
   observation: SpeakerObservation
 }
 
@@ -67,7 +68,12 @@ export function parseSpeakerObservationMessage(value: unknown): SpeakerObservati
   if (
     message.type !== "SPEAKER_OBSERVATION" ||
     typeof message.meetingUrl !== "string" ||
-    !hasOnlyKeys(message, new Set(["type", "meetingUrl", "observation"]))
+    typeof message.observationSessionId !== "string" ||
+    !UUID.test(message.observationSessionId) ||
+    !hasOnlyKeys(
+      message,
+      new Set(["type", "meetingUrl", "observationSessionId", "observation"]),
+    )
   ) {
     return null
   }
@@ -89,6 +95,7 @@ export function parseSpeakerObservationMessage(value: unknown): SpeakerObservati
     if (candidate.displayName !== null && !displayName) return null
     return {
       meetingUrl,
+      observationSessionId: message.observationSessionId,
       observation: { ...base, type: candidate.type, displayName },
     }
   }
@@ -119,6 +126,7 @@ export function parseSpeakerObservationMessage(value: unknown): SpeakerObservati
     }
     return {
       meetingUrl,
+      observationSessionId: message.observationSessionId,
       observation: {
         ...base,
         type: candidate.type,
@@ -129,7 +137,11 @@ export function parseSpeakerObservationMessage(value: unknown): SpeakerObservati
   }
 
   if (candidate.type === "MEETING_ENDED" && hasOnlyKeys(candidate, BASE_KEYS)) {
-    return { meetingUrl, observation: { ...base, type: candidate.type } }
+    return {
+      meetingUrl,
+      observationSessionId: message.observationSessionId,
+      observation: { ...base, type: candidate.type },
+    }
   }
   return null
 }

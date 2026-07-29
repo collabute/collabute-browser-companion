@@ -4,6 +4,7 @@ import { collectMeetSpeakerSnapshot } from "./speaker-detection"
 let reportedUrl: string | null = null
 let wasJoined = false
 let sequence = 0
+let observationSessionId: string | null = null
 let lastActiveSpeaker: string | null = null
 let lastParticipantsSignature = ""
 let debounceTimer: number | null = null
@@ -38,16 +39,40 @@ type ObservationInput = Observation extends infer Event
     : never
   : never
 
-function sendObservation(meetingUrl: string, event: ObservationInput) {
+function resetMeetingState() {
+  if (clearSpeakerTimer !== null) {
+    window.clearTimeout(clearSpeakerTimer)
+    clearSpeakerTimer = null
+  }
+  wasJoined = false
+  reportedUrl = null
+  observationSessionId = null
+  lastActiveSpeaker = null
+  lastParticipantsSignature = ""
+}
+
+function sendObservation(
+  meetingUrl: string,
+  currentObservationSessionId: string,
+  event: ObservationInput,
+) {
   const observation = {
     ...event,
     eventId: crypto.randomUUID(),
     sequence: ++sequence,
     observedAt: Date.now(),
   } as Observation
-  chrome.runtime.sendMessage({ type: "SPEAKER_OBSERVATION", meetingUrl, observation }, () => {
-    void chrome.runtime.lastError
-  })
+  chrome.runtime.sendMessage(
+    {
+      type: "SPEAKER_OBSERVATION",
+      meetingUrl,
+      observationSessionId: currentObservationSessionId,
+      observation,
+    },
+    () => {
+      void chrome.runtime.lastError
+    },
+  )
 }
 
 function meetingDocuments(): Document[] {
@@ -61,12 +86,12 @@ function meetingDocuments(): Document[] {
   return documents
 }
 
-function reportSpeakerState(meetingUrl: string) {
+function reportSpeakerState(meetingUrl: string, currentObservationSessionId: string) {
   const snapshot = collectMeetSpeakerSnapshot(meetingDocuments())
   const participantsSignature = JSON.stringify(snapshot.participantNames)
   if (participantsSignature !== lastParticipantsSignature) {
     lastParticipantsSignature = participantsSignature
-    sendObservation(meetingUrl, {
+    sendObservation(meetingUrl, currentObservationSessionId, {
       type: "PARTICIPANTS_SEEN",
       participantNames: snapshot.participantNames,
       participantCount: snapshot.participantCount,
@@ -80,7 +105,7 @@ function reportSpeakerState(meetingUrl: string) {
     }
     if (snapshot.activeSpeakerName !== lastActiveSpeaker) {
       lastActiveSpeaker = snapshot.activeSpeakerName
-      sendObservation(meetingUrl, {
+      sendObservation(meetingUrl, currentObservationSessionId, {
         type: "ACTIVE_SPEAKER_CHANGED",
         displayName: snapshot.activeSpeakerName,
       })
@@ -93,7 +118,10 @@ function reportSpeakerState(meetingUrl: string) {
       clearSpeakerTimer = null
       if (!lastActiveSpeaker) return
       lastActiveSpeaker = null
-      sendObservation(meetingUrl, { type: "ACTIVE_SPEAKER_CHANGED", displayName: null })
+      sendObservation(meetingUrl, currentObservationSessionId, {
+        type: "ACTIVE_SPEAKER_CHANGED",
+        displayName: null,
+      })
     }, 500)
   }
 }
@@ -105,25 +133,30 @@ function evaluate() {
   if (joined && meetingUrl) {
     if (reportedUrl !== meetingUrl) {
       reportedUrl = meetingUrl
+      observationSessionId = crypto.randomUUID()
       sequence = 0
       lastActiveSpeaker = null
       lastParticipantsSignature = ""
-      chrome.runtime.sendMessage({ type: "MEETING_JOINED", meetingUrl }, () => {
-        void chrome.runtime.lastError
-      })
+      chrome.runtime.sendMessage(
+        {
+          type: "MEETING_JOINED",
+          meetingUrl,
+          observationSessionId,
+        },
+        () => {
+          void chrome.runtime.lastError
+        },
+      )
     }
     wasJoined = true
-    reportSpeakerState(meetingUrl)
+    if (observationSessionId) reportSpeakerState(meetingUrl, observationSessionId)
     return
   }
 
-  if (wasJoined && reportedUrl) {
-    sendObservation(reportedUrl, { type: "MEETING_ENDED" })
+  if (wasJoined && reportedUrl && observationSessionId) {
+    sendObservation(reportedUrl, observationSessionId, { type: "MEETING_ENDED" })
   }
-  wasJoined = false
-  reportedUrl = null
-  lastActiveSpeaker = null
-  lastParticipantsSignature = ""
+  resetMeetingState()
 }
 
 function scheduleEvaluate() {
@@ -139,11 +172,24 @@ observer.observe(document.documentElement, {
   childList: true,
   subtree: true,
   attributes: true,
-  attributeFilter: ["class", "style", "aria-label"],
+  attributeFilter: [
+    "class",
+    "style",
+    "aria-label",
+    "data-tooltip",
+    "title",
+    "data-is-speaking",
+    "data-speaking",
+    "data-active-speaker",
+    "data-speaking-state",
+  ],
 })
 window.addEventListener("popstate", scheduleEvaluate)
 window.addEventListener("pagehide", () => {
-  if (wasJoined && reportedUrl) sendObservation(reportedUrl, { type: "MEETING_ENDED" })
+  if (wasJoined && reportedUrl && observationSessionId) {
+    sendObservation(reportedUrl, observationSessionId, { type: "MEETING_ENDED" })
+  }
+  resetMeetingState()
 })
 window.setInterval(evaluate, 3_000)
 evaluate()

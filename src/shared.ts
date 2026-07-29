@@ -8,6 +8,15 @@ export type CompanionConfig = {
   gatewayOrigin?: string
 }
 
+export function gatewayEnvironmentLabel(origin: string): "DEV" | "PRODUCTION" {
+  try {
+    const hostname = new URL(origin).hostname.toLocaleLowerCase()
+    return hostname.includes("-dev.") || hostname.startsWith("dev.") ? "DEV" : "PRODUCTION"
+  } catch {
+    return "PRODUCTION"
+  }
+}
+
 export function canonicalMeetUrl(value: string): string | null {
   try {
     const url = new URL(value)

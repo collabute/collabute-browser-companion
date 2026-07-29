@@ -24,3 +24,13 @@ test("canonicalMeetUrl preserves a valid Google Meet URL without query data", as
   assert.equal(canonicalMeetUrl("https://meet.google.com/lookup/example"), null)
   assert.equal(canonicalMeetUrl("https://example.com/abc-defg-hij"), null)
 })
+
+test("gatewayEnvironmentLabel makes DEV and production pairing visible", async () => {
+  const { gatewayEnvironmentLabel } = await sharedModule()
+
+  assert.equal(
+    gatewayEnvironmentLabel("https://collabute-gateway-dev.up.railway.app"),
+    "DEV",
+  )
+  assert.equal(gatewayEnvironmentLabel("https://api.collabute.ai"), "PRODUCTION")
+})

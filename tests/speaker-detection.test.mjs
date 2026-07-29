@@ -103,3 +103,52 @@ test("collectMeetSpeakerSnapshot extracts the visible active remote tile without
     globalThis.getComputedStyle = previous
   }
 })
+
+test("collectMeetSpeakerSnapshot recognizes Meet semantic speaking state without a colored border", async () => {
+  const { collectMeetSpeakerSnapshot } = await speakerDetectionModule()
+  const name = { textContent: "Sadi Ghaffari", getAttribute: () => null }
+  const speakingIndicator = {
+    getAttribute: (key) => (key === "data-is-speaking" ? "true" : null),
+    matches: (selector) => selector === '[data-is-speaking="true" i]',
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ width: 12, height: 12 }),
+    __style: {},
+  }
+  const tile = {
+    getAttribute: (key) => (key === "data-participant-id" ? "private-meet-id" : null),
+    hasAttribute: () => false,
+    matches: () => false,
+    getBoundingClientRect: () => ({ width: 320, height: 180 }),
+    querySelector: (selector) =>
+      selector === '[data-is-speaking="true" i]' ? speakingIndicator : null,
+    querySelectorAll: (selector) => {
+      if (selector === "span.notranslate") return [name]
+      if (selector === "*") return [speakingIndicator]
+      return []
+    },
+    __style: {
+      display: "block",
+      visibility: "visible",
+      opacity: "1",
+      outlineWidth: "0",
+      outlineColor: "rgba(0, 0, 0, 0)",
+      borderTopWidth: "0",
+      borderRightWidth: "0",
+      borderBottomWidth: "0",
+      borderLeftWidth: "0",
+      boxShadow: "none",
+    },
+  }
+  const root = {
+    querySelectorAll: (selector) => (selector === "[data-participant-id]" ? [tile] : []),
+  }
+  const previous = globalThis.getComputedStyle
+  globalThis.getComputedStyle = (element) => element.__style ?? {}
+  try {
+    const snapshot = collectMeetSpeakerSnapshot([root])
+    assert.equal(snapshot.activeSpeakerName, "Sadi Ghaffari")
+  } finally {
+    globalThis.getComputedStyle = previous
+  }
+})

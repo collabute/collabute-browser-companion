@@ -37,6 +37,7 @@ test("parseSpeakerObservationMessage accepts bounded name-only observations", as
   const parsed = parseSpeakerObservationMessage({
     type: "SPEAKER_OBSERVATION",
     meetingUrl: "https://meet.google.com/abc-defg-hij?authuser=0",
+    observationSessionId: "748c9a9e-b6c7-4e0c-b50d-a1565420f601",
     observation: {
       eventId: "58f381b4-f0f3-4e14-aa1b-d00a7e2bba89",
       sequence: 2,
@@ -49,6 +50,7 @@ test("parseSpeakerObservationMessage accepts bounded name-only observations", as
 
   assert.deepEqual(parsed, {
     meetingUrl: "https://meet.google.com/abc-defg-hij",
+    observationSessionId: "748c9a9e-b6c7-4e0c-b50d-a1565420f601",
     observation: {
       eventId: "58f381b4-f0f3-4e14-aa1b-d00a7e2bba89",
       sequence: 2,
@@ -67,6 +69,7 @@ test("parseSpeakerObservationMessage rejects identifiers and unsafe names", asyn
     parseSpeakerObservationMessage({
       type: "SPEAKER_OBSERVATION",
       meetingUrl: "https://meet.google.com/abc-defg-hij",
+      observationSessionId: "748c9a9e-b6c7-4e0c-b50d-a1565420f601",
       observation: {
         eventId: "58f381b4-f0f3-4e14-aa1b-d00a7e2bba89",
         sequence: 1,

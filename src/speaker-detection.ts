@@ -18,8 +18,19 @@ const PLACEHOLDER_NAMES = new Set([
   "unknown",
   "participant",
   "someone",
+  "device",
+  "devices",
 ])
 const EMAIL_MARKER = /@/u
+const NON_HUMAN_PARTICIPANT =
+  /\b(?:notetaker|note\s+taker|meeting\s+bot|transcription\s+bot)\b/iu
+const SEMANTIC_SPEAKING_SELECTORS = [
+  '[data-is-speaking="true" i]',
+  '[data-speaking="true" i]',
+  '[data-active-speaker="true" i]',
+  '[data-speaking-state="speaking" i]',
+]
+const SPEAKING_TEXT = /\b(?:is\s+)?speaking\b/iu
 
 export function sanitizeParticipantName(value: string | null | undefined): string | null {
   if (!value) return null
@@ -32,6 +43,7 @@ export function sanitizeParticipantName(value: string | null | undefined): strin
 
   if (!normalized || normalized.length > 80) return null
   if (PLACEHOLDER_NAMES.has(normalized.toLocaleLowerCase())) return null
+  if (NON_HUMAN_PARTICIPANT.test(normalized)) return null
   if (/(?:https?:\/\/|www\.|meet\.google\.com)/iu.test(normalized)) return null
   if (EMAIL_MARKER.test(normalized)) return null
   return normalized
@@ -78,8 +90,33 @@ function activeIndicatorScore(tile: Element): number {
   const tileStyle = getComputedStyle(tile)
   let score = 0
   if (
+    SEMANTIC_SPEAKING_SELECTORS.some(
+      (selector) => tile.matches(selector) || Boolean(tile.querySelector(selector)),
+    )
+  ) {
+    score += 12
+  }
+  if (
+    [tile, ...Array.from(tile.querySelectorAll("[aria-label],[data-tooltip],[title]"))]
+      .slice(0, 40)
+      .some((element) =>
+        ["aria-label", "data-tooltip", "title"].some((attribute) =>
+          SPEAKING_TEXT.test(element.getAttribute(attribute) ?? ""),
+        ),
+      )
+  ) {
+    score += 10
+  }
+  if (
     parseFloat(tileStyle.outlineWidth || "0") >= 2 &&
     isChromaticColor(tileStyle.outlineColor)
+  ) {
+    score += 4
+  }
+  if (
+    tileStyle.boxShadow &&
+    tileStyle.boxShadow !== "none" &&
+    isChromaticColor(tileStyle.boxShadow)
   ) {
     score += 4
   }

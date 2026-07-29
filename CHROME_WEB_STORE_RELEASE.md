@@ -28,7 +28,16 @@ The Chrome Web Store publisher must be a Collabute-owned developer account with 
 
 ## Production rollout order
 
-Allow the already-submitted version `0.3.0` to finish review and publish. Submit version `0.3.1`, which contains participant speaker labeling, only after `0.3.0` is public. Verify a clean-profile install before enabling the matching backend disclosure and speaker-observation endpoints in production. The new disclosure intentionally requires existing installations to reconnect before participant names can be accepted.
+Version `0.4.0` introduces the durable observation-session contract required
+for desktop participant labeling. Deploy the compatible gateway and meeting
+service first, then submit the `0.4.0` package. The gateway intentionally marks
+older installations as requiring an update instead of accepting a partial
+payload.
+
+Verify a clean-profile installation before enabling the matching backend
+disclosure and speaker-observation endpoints in production. The disclosure
+intentionally requires existing installations to reconnect before participant
+names can be accepted.
 
 ## Activate the dashboard after approval
 
@@ -50,3 +59,4 @@ The ID enables the post-install `chrome-extension://…/pair.html` deep link, wh
 5. Speak from two distinct remote accounts and confirm live and saved transcript segments receive the correct displayed names.
 6. Disable the network briefly, speak again, restore the network, and confirm the session-only queue retries without duplicate transcript labels.
 7. Confirm disconnect revokes the device credential and stops further capture and speaker-observation requests.
+8. Confirm the popup environment badge matches the paired gateway, and that a DEV extension is never used for the production verification.
