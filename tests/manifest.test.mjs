@@ -31,7 +31,6 @@ test("pairing deep links expose only the pairing page to approved Collabute orig
       matches: [
         "https://collabute.ai/*",
         "https://www.collabute.ai/*",
-        "https://dev.collabute.ai/*",
       ],
     },
   ])

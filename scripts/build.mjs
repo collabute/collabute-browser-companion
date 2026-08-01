@@ -13,6 +13,12 @@ const [manifestSource, packageSource] = await Promise.all([
 ])
 const manifest = JSON.parse(manifestSource)
 manifest.version = JSON.parse(packageSource).version
+const appOrigins = ["https://collabute.ai/*", "https://www.collabute.ai/*"]
+if (gatewayOrigin !== "https://api.collabute.ai") {
+  appOrigins.push("https://dev.collabute.ai/*")
+}
+manifest.externally_connectable.matches = appOrigins
+manifest.web_accessible_resources[0].matches = appOrigins
 const gatewayHostPermission = `${new URL(gatewayOrigin).origin}/*`
 if (!manifest.host_permissions.includes(gatewayHostPermission)) {
   manifest.host_permissions.push(gatewayHostPermission)

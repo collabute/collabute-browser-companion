@@ -33,12 +33,12 @@
     }
   ],
   "externally_connectable": {
-    "matches": ["https://collabute.ai/*", "https://www.collabute.ai/*", "https://dev.collabute.ai/*"]
+    "matches": ["https://collabute.ai/*", "https://www.collabute.ai/*"]
   },
   "web_accessible_resources": [
     {
       "resources": ["pair.html"],
-      "matches": ["https://collabute.ai/*", "https://www.collabute.ai/*", "https://dev.collabute.ai/*"]
+      "matches": ["https://collabute.ai/*", "https://www.collabute.ai/*"]
     }
   ]
 }
