@@ -1,0 +1,78 @@
+import { ClientToolError } from "./vendor/errors"
+import { collabutePageScript, type PageOp } from "./vendor/snapshot-script"
+import type { RawSnapshot } from "./vendor/snapshot"
+import type { SignInSignals } from "./vendor/sign-in"
+
+/**
+ * Runs one page operation in a tab, in the extension's isolated world (the
+ * page's own scripts can't see or patch it). The script is the desktop's: the
+ * same snapshot, refs and policy facts as the built-in browser.
+ */
+export async function runPageOp<T>(tabId: number, op: PageOp, arg?: unknown): Promise<T> {
+  let results: chrome.scripting.InjectionResult<unknown>[]
+  try {
+    results = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "ISOLATED",
+      func: collabutePageScript,
+      args: [op, arg ?? null],
+    })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    if (/permission|Cannot access|cannot be scripted/i.test(message)) {
+      throw new ClientToolError(
+        "ORIGIN_NOT_ALLOWED",
+        "Flow in Chrome can't work on this page (a browser page, the Web Store, or a site Chrome protects). Ask the user to do this step.",
+      )
+    }
+    if (/No tab with id/i.test(message)) throw new ClientToolError("NO_TAB", "The tab was closed.")
+    throw new ClientToolError("INTERNAL", message || "The page script failed.")
+  }
+  return results[0]?.result as T
+}
+
+export const snapshotPage = (tabId: number) => runPageOp<RawSnapshot>(tabId, "snapshot")
+
+export const signInProbe = (tabId: number) => runPageOp<SignInSignals>(tabId, "signInProbe")
+
+/** Resolves once the tab has loaded (or the time runs out). */
+export function waitForLoad(tabId: number, timeoutMs: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const finish = (error?: ClientToolError) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      chrome.tabs.onUpdated.removeListener(onUpdated)
+      chrome.tabs.onRemoved.removeListener(onRemoved)
+      if (error) reject(error)
+      else resolve()
+    }
+    const onUpdated = (id: number, info: chrome.tabs.TabChangeInfo) => {
+      if (id === tabId && info.status === "complete") finish()
+    }
+    const onRemoved = (id: number) => {
+      if (id === tabId) finish(new ClientToolError("NO_TAB", "The tab was closed."))
+    }
+    // A slow page still counts as opened; the agent reads whatever is there.
+    const timer = setTimeout(() => finish(), Math.max(0, timeoutMs))
+    chrome.tabs.onUpdated.addListener(onUpdated)
+    chrome.tabs.onRemoved.addListener(onRemoved)
+    void chrome.tabs.get(tabId).then(
+      (tab) => {
+        if (tab.status === "complete") finish()
+      },
+      () => finish(new ClientToolError("NO_TAB", "The tab was closed.")),
+    )
+  })
+}
+
+/** After a click: the page has settled (navigation done, or nothing changed). */
+export async function waitForSettle(tabId: number, quietMs: number, maxMs: number): Promise<void> {
+  const started = Date.now()
+  await new Promise((resolve) => setTimeout(resolve, Math.min(quietMs, maxMs)))
+  const tab = await chrome.tabs.get(tabId).catch(() => null)
+  if (tab?.status === "loading") {
+    await waitForLoad(tabId, Math.max(0, maxMs - (Date.now() - started)))
+  }
+}
