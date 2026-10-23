@@ -48,6 +48,7 @@ export function showHandoffBar(options: HandoffBarOptions): void {
   .label { font-size:11px; color:rgba(242,242,245,.55); margin-bottom:1px; }
   .note { font-size:11px; color:#9bdcff; margin-top:2px; }
   button { all:unset; cursor:pointer; padding:7px 12px; border-radius:10px; font-weight:600; font-size:12px; }
+  [hidden] { display:none !important; }
   .primary { background:#f2f2f5; color:#101014; }
   .ghost { color:rgba(242,242,245,.75); }
   .ghost:hover { color:#fff; background:rgba(255,255,255,.08); }

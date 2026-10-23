@@ -99,7 +99,7 @@ export class ChromeExecutor {
         const raw = await snapshotPage(tabId)
         const formatted = formatSnapshot(raw)
         return {
-          tabId: String(tabId),
+          tabId: tabKey(tabId),
           url: raw.url,
           title: raw.title,
           snapshot: formatted.text,
@@ -115,7 +115,7 @@ export class ChromeExecutor {
           maxChars,
         })
         const tab = await chrome.tabs.get(tabId)
-        return { tabId: String(tabId), url: tab.url ?? "", title: tab.title ?? "", markdown, truncated }
+        return { tabId: tabKey(tabId), url: tab.url ?? "", title: tab.title ?? "", markdown, truncated }
       }
       case "browserClick":
         return this.click(args, deadline)
@@ -124,7 +124,7 @@ export class ChromeExecutor {
         const direction = args.direction === "up" ? "up" : "down"
         const pages = typeof args.pages === "number" && args.pages > 0 ? args.pages : 1
         const outcome = await runPageOp<{ atTop: boolean; atBottom: boolean }>(tabId, "scroll", { direction, pages })
-        return { tabId: String(tabId), ...outcome }
+        return { tabId: tabKey(tabId), ...outcome }
       }
       case "browserWaitFor": {
         const text = stringArg(args, "text")
@@ -134,7 +134,7 @@ export class ChromeExecutor {
         const until = Date.now() + Math.max(0, Math.min(requested, deadline - Date.now() - 500))
         for (;;) {
           const { found } = await runPageOp<{ found: boolean }>(tabId, "findText", { text })
-          if (found || Date.now() >= until) return { tabId: String(tabId), found }
+          if (found || Date.now() >= until) return { tabId: tabKey(tabId), found }
           await new Promise((resolve) => setTimeout(resolve, 400))
         }
       }
@@ -154,7 +154,7 @@ export class ChromeExecutor {
     const tabs = await listFlowTabs()
     const active = await userActiveTab()
     const entries = tabs.map((tab) => ({
-      tabId: String(tab.id),
+      tabId: tabKey(tab.id!),
       url: tab.url ?? "",
       title: tab.title ?? "",
       active: false,
@@ -162,7 +162,7 @@ export class ChromeExecutor {
     }))
     if (active?.id !== undefined && !tabs.some((tab) => tab.id === active.id)) {
       // The user's own tab: Flow may read it, not act on it.
-      entries.push({ tabId: String(active.id), url: active.url ?? "", title: active.title ?? "", active: true, flow: false })
+      entries.push({ tabId: tabKey(active.id), url: active.url ?? "", title: active.title ?? "", active: true, flow: false })
     }
     return { tabs: entries }
   }
@@ -170,7 +170,7 @@ export class ChromeExecutor {
   /** The tab a call names, or the last tab Flow used. */
   private async resolveTab(args: Record<string, unknown>): Promise<number> {
     const requested = stringArg(args, "tabId")
-    const id = requested ? Number(requested) : await lastTabId()
+    const id = requested ? parseTabKey(requested) : await lastTabId()
     if (!id || !Number.isInteger(id)) {
       throw new ClientToolError("NO_TAB", "No tab is open yet. Use browserOpen with a URL.")
     }
@@ -206,7 +206,7 @@ export class ChromeExecutor {
     await waitForLoad(tabId, Math.max(0, deadline - Date.now() - 1_000))
     const tab = await chrome.tabs.get(tabId)
     return {
-      tabId: String(tabId),
+      tabId: tabKey(tabId),
       url: tab.url ?? url,
       title: tab.title ?? "",
       signInRequired: await signInRequired(tabId),
@@ -243,7 +243,7 @@ export class ChromeExecutor {
     if (!ok) throw new ClientToolError("REF_NOT_FOUND", `Element ${ref} is not on the page. Take a new snapshot.`)
     await waitForSettle(tabId, 1_200, Math.max(0, Math.min(15_000, deadline - Date.now() - 1_000)))
     const tab = await chrome.tabs.get(tabId)
-    return { tabId: String(tabId), url: tab.url ?? "", title: tab.title ?? "", navigated: (tab.url ?? "") !== before }
+    return { tabId: tabKey(tabId), url: tab.url ?? "", title: tab.title ?? "", navigated: (tab.url ?? "") !== before }
   }
 
   // ── handing a step to the user ─────────────────────────────────────────
@@ -285,7 +285,7 @@ export class ChromeExecutor {
         .catch(() => undefined)
     })
     const tab = await chrome.tabs.get(tabId).catch(() => null)
-    return { tabId: String(tabId), status, url: tab?.url ?? "", title: tab?.title ?? "" }
+    return { tabId: tabKey(tabId), status, url: tab?.url ?? "", title: tab?.title ?? "" }
   }
 
   private onStepAction(action: HandoffBarAction): void {
@@ -329,6 +329,21 @@ export class ChromeExecutor {
         // Pages Chrome protects can't show the bar; the notch still asks.
       })
   }
+}
+
+/**
+ * Tab ids as the agent sees them: "t" plus base 36 ("t3f9k2"). Chrome's long
+ * numeric ids read as phone numbers to the server's privacy filter, which
+ * redacted them before the model could use them.
+ */
+export function tabKey(tabId: number): string {
+  return `t${tabId.toString(36)}`
+}
+
+export function parseTabKey(value: string): number | null {
+  const match = /^t([0-9a-z]+)$/i.exec(value.trim())
+  const id = match ? parseInt(match[1], 36) : /^\d+$/.test(value.trim()) ? Number(value.trim()) : NaN
+  return Number.isSafeInteger(id) && id > 0 ? id : null
 }
 
 async function signInRequired(tabId: number): Promise<boolean> {
