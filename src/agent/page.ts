@@ -8,11 +8,11 @@ import type { SignInSignals } from "./vendor/sign-in"
  * page's own scripts can't see or patch it). The script is the desktop's: the
  * same snapshot, refs and policy facts as the built-in browser.
  */
-export async function runPageOp<T>(tabId: number, op: PageOp, arg?: unknown): Promise<T> {
+export async function runPageOp<T>(tabId: number, op: PageOp, arg?: unknown, frameId = 0): Promise<T> {
   let results: chrome.scripting.InjectionResult<unknown>[]
   try {
     results = await chrome.scripting.executeScript({
-      target: { tabId },
+      target: { tabId, frameIds: [frameId] },
       world: "ISOLATED",
       func: collabutePageScript,
       args: [op, arg ?? null],
@@ -31,7 +31,51 @@ export async function runPageOp<T>(tabId: number, op: PageOp, arg?: unknown): Pr
   return results[0]?.result as T
 }
 
-export const snapshotPage = (tabId: number) => runPageOp<RawSnapshot>(tabId, "snapshot")
+/**
+ * A ref as the agent sees it: "e12" in the main frame, "f7.e12" in frame 7.
+ * Apps like X put their UI in other frames; each frame numbers its own.
+ */
+export function parseFrameRef(ref: string): { frameId: number; ref: string } {
+  const match = /^f(\d+)\.(e\d+)$/.exec(ref.trim())
+  return match ? { frameId: Number(match[1]), ref: match[2] } : { frameId: 0, ref: ref.trim() }
+}
+
+const frameRef = (frameId: number, ref: string) => (frameId === 0 ? ref : `f${frameId}.${ref}`)
+
+/**
+ * The page's elements from every frame (cross-origin ones too), refs
+ * prefixed with their frame. Each frame's run skips frames its parent
+ * already covers.
+ */
+export async function snapshotPage(tabId: number): Promise<RawSnapshot> {
+  let results: chrome.scripting.InjectionResult<unknown>[]
+  try {
+    results = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      world: "ISOLATED",
+      func: collabutePageScript,
+      args: ["snapshot", { skipIfParentReaches: true }],
+    })
+  } catch {
+    return runPageOp<RawSnapshot>(tabId, "snapshot")
+  }
+  const main = results.find((r) => r.frameId === 0)?.result as RawSnapshot | null | undefined
+  if (!main) return runPageOp<RawSnapshot>(tabId, "snapshot")
+  const merged: RawSnapshot = { ...main, elements: [...main.elements] }
+  let framesAdded = 0
+  for (const result of results) {
+    if (result.frameId === 0) continue
+    const frame = result.result as RawSnapshot | null | undefined
+    if (!frame?.elements?.length) continue
+    framesAdded += 1
+    for (const element of frame.elements) {
+      merged.elements.push({ ...element, ref: frameRef(result.frameId, element.ref) })
+    }
+  }
+  // Frames read here are no longer "unreadable".
+  if (framesAdded) merged.unreadableFrames = []
+  return merged
+}
 
 export interface PageState {
   visibility: DocumentVisibilityState

@@ -1,11 +1,21 @@
 import { hideHandoffBar, showHandoffBar, type HandoffBarAction } from "./handoff-bar"
-import { pageState, runPageOp, signInProbe, snapshotPage, waitForLoad, waitForSettle, type PageState } from "./page"
+import {
+  pageState,
+  parseFrameRef,
+  runPageOp,
+  signInProbe,
+  snapshotPage,
+  waitForLoad,
+  waitForSettle,
+  type PageState,
+} from "./page"
+import { parseCheckboxValue } from "./vendor/checkbox-value"
 import { bringToFront, isFlowTab, listFlowTabs, openFlowTab, showInFlowWindow, userActiveTab } from "./tabs"
 import { deepText, screenshot, SCREENSHOT_BELOW_TEXT } from "./deep-read"
 import { ClientToolError, toClientToolError } from "./vendor/errors"
 import { isPrivateNetworkUrl, normalizeAddress } from "./vendor/navigation-policy"
 import { looksLikeSignIn } from "./vendor/sign-in"
-import { analyzeElement, formatSnapshot, type RawElement } from "./vendor/snapshot"
+import { analyzeElement, formatSnapshot, isFillable, type RawElement } from "./vendor/snapshot"
 import type {
   BrowserWaitForUserResult,
   ClientToolCall,
@@ -182,10 +192,7 @@ export class ChromeExecutor {
       case "browserWaitForUser":
         return this.waitForUser(args, deadline)
       case "browserFill":
-        throw new ClientToolError(
-          "BROWSER_DISABLED",
-          "Filling forms in the user's Chrome isn't available yet. Tell the user which fields to fill (and with what), and call browserWaitForUser while they do it.",
-        )
+        return this.fill(args)
       default:
         throw new ClientToolError("INTERNAL", `Unknown browser tool: ${String(call.name)}`)
     }
@@ -278,9 +285,16 @@ export class ChromeExecutor {
     }
   }
 
+  /**
+   * Clicks an element in a Flow tab. A click that sends, submits or buys
+   * isn't refused: it comes back as needsApproval, the server asks the user
+   * (notch, voice or chat), and only their OK sends it back with
+   * approvedLabel, which must still match the element.
+   */
   private async click(args: Record<string, unknown>, deadline: number) {
-    const ref = stringArg(args, "ref")
-    if (!ref) throw new ClientToolError("REF_NOT_FOUND", "browserClick needs a ref.")
+    const agentRef = stringArg(args, "ref")
+    if (!agentRef) throw new ClientToolError("REF_NOT_FOUND", "browserClick needs a ref.")
+    const { frameId, ref } = parseFrameRef(agentRef)
     const tabId = await this.resolveTab(args)
     if (!(await isFlowTab(tabId))) {
       throw new ClientToolError(
@@ -289,14 +303,14 @@ export class ChromeExecutor {
       )
     }
     const before = (await chrome.tabs.get(tabId)).url ?? ""
-    const [element] = await runPageOp<(DescribedElement | null)[]>(tabId, "describe", { refs: [ref] })
+    const [element] = await runPageOp<(DescribedElement | null)[]>(tabId, "describe", { refs: [ref] }, frameId)
     if (!element?.visible) {
-      throw new ClientToolError("REF_NOT_FOUND", `Element ${ref} is not on the page. Take a new snapshot.`)
+      throw new ClientToolError("REF_NOT_FOUND", `Element ${agentRef} is not on the page. Take a new snapshot.`)
     }
     const analyzed = analyzeElement(element)
-    const label = analyzed.label || ref
-    if (analyzed.submitLike) {
-      throw new ClientToolError("SUBMIT_REQUIRES_USER", `"${label}" submits or commits something. Ask the user to click it.`)
+    const label = analyzed.label || agentRef
+    if (analyzed.submitLike && stringArg(args, "approvedLabel") !== label) {
+      return { needsApproval: true, tabId: tabKey(tabId), ref: agentRef, label, url: before }
     }
     if (element.kind === "link" && element.href) {
       const target = new URL(element.href, before).toString()
@@ -304,11 +318,57 @@ export class ChromeExecutor {
         throw new ClientToolError("NAVIGATION_FAILED", `That link goes to a local or private address (${target}).`)
       }
     }
-    const { ok } = await runPageOp<{ ok: boolean }>(tabId, "domClick", { ref })
-    if (!ok) throw new ClientToolError("REF_NOT_FOUND", `Element ${ref} is not on the page. Take a new snapshot.`)
+    const { ok } = await runPageOp<{ ok: boolean }>(tabId, "domClick", { ref }, frameId)
+    if (!ok) throw new ClientToolError("REF_NOT_FOUND", `Element ${agentRef} is not on the page. Take a new snapshot.`)
     await waitForSettle(tabId, 1_200, Math.max(0, Math.min(15_000, deadline - Date.now() - 1_000)))
     const tab = await chrome.tabs.get(tabId)
     return { tabId: tabKey(tabId), url: tab.url ?? "", title: tab.title ?? "", navigated: (tab.url ?? "") !== before }
+  }
+
+  /**
+   * Types into fields of a Flow tab: text boxes (rich editors too), selects,
+   * radios, checkboxes. No review step here: typing commits nothing, and the
+   * click that sends it waits for the user's OK. Passwords, payment and ID
+   * fields are refused.
+   */
+  private async fill(args: Record<string, unknown>) {
+    const tabId = await this.resolveTab(args)
+    if (!(await isFlowTab(tabId))) {
+      throw new ClientToolError(
+        "ORIGIN_NOT_ALLOWED",
+        "That's the user's own tab; Flow only reads it. browserOpen the page to type in it in a Flow tab.",
+      )
+    }
+    const result = {
+      tabId: tabKey(tabId),
+      status: "filled" as const,
+      filled: [] as { ref: string; label: string; value: string }[],
+      edited: [] as unknown[],
+      skipped: [] as { ref: string; label: string }[],
+      askUser: [] as unknown[],
+      refused: [] as { ref: string; label: string; reason: string }[],
+    }
+    for (const field of parseFillFields(args.fields)) {
+      const { frameId, ref } = parseFrameRef(field.ref)
+      const [element] = await runPageOp<(DescribedElement | null)[]>(tabId, "describe", { refs: [ref] }, frameId)
+      const label = element ? analyzeElement(element).label || field.ref : field.ref
+      const refusal = refusalFor(element)
+      if (refusal) {
+        result.refused.push({ ref: field.ref, label, reason: refusal })
+        continue
+      }
+      try {
+        const value = await writeField(tabId, frameId, ref, element as DescribedElement, field.value)
+        result.filled.push({ ref: field.ref, label, value })
+      } catch (error) {
+        result.refused.push({
+          ref: field.ref,
+          label,
+          reason: `Could not type here: ${error instanceof Error ? error.message : String(error)}`,
+        })
+      }
+    }
+    return result
   }
 
   // ── handing a step to the user ─────────────────────────────────────────
@@ -394,6 +454,89 @@ export class ChromeExecutor {
         // Pages Chrome protects can't show the bar; the notch still asks.
       })
   }
+}
+
+function refusalFor(element: DescribedElement | null | undefined): string | null {
+  if (!element) return "Field not found on the page."
+  const analyzed = analyzeElement(element)
+  if (analyzed.sensitive) return "Sensitive field: the user types this."
+  if (element.kind === "file") return "File uploads are done by the user."
+  if (!isFillable(element)) return "Not a fillable field."
+  if (!element.visible) return "Field is hidden or disabled."
+  if (element.readOnly) return "Field is read-only."
+  return null
+}
+
+function parseFillFields(value: unknown): { ref: string; value: string }[] {
+  if (!Array.isArray(value)) return []
+  const byRef = new Map<string, { ref: string; value: string }>()
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue
+    const entry = item as Record<string, unknown>
+    if (typeof entry.ref !== "string" || !entry.ref.trim()) continue
+    const ref = entry.ref.trim()
+    byRef.set(ref, { ref, value: entry.value === undefined || entry.value === null ? "" : String(entry.value) })
+  }
+  return [...byRef.values()]
+}
+
+/** Writes one field; resolves the value the page now shows. */
+async function writeField(
+  tabId: number,
+  frameId: number,
+  ref: string,
+  element: DescribedElement,
+  value: string,
+): Promise<string> {
+  if (element.kind === "select") {
+    const set = await runPageOp<{ optionFound?: boolean; value?: string; options?: string[] }>(
+      tabId,
+      "setSelect",
+      { ref, label: value },
+      frameId,
+    )
+    if (set.optionFound === false) throw new Error(`no option "${value}" (options: ${(set.options ?? []).join(", ")})`)
+    return set.value ?? value
+  }
+  if (element.kind === "radio") {
+    const { ok } = await runPageOp<{ ok: boolean }>(tabId, "domClick", { ref, option: value }, frameId)
+    if (!ok) throw new Error(`no option "${value}"`)
+    return value
+  }
+  if (element.kind === "checkbox") {
+    const want = parseCheckboxValue(value)
+    if (want === null) throw new Error(`expected "true" or "false", got "${value}"`)
+    if (Boolean(element.checked) !== want) await runPageOp(tabId, "domClick", { ref }, frameId)
+    return want ? "true" : "false"
+  }
+  // Text: focus and select what's there, then type it the way a person's
+  // paste would (editors like X's composer listen for real input events).
+  const focus = await runPageOp<{ found: boolean; focused?: boolean }>(tabId, "focus", { ref, selectAll: true }, frameId)
+  if (!focus.found) throw new Error("the field is gone")
+  const [typed] = await chrome.scripting.executeScript({
+    target: { tabId, frameIds: [frameId] },
+    world: "ISOLATED",
+    // Type where the focus is: inside a same-origin frame, that frame's document.
+    func: (text: string) => {
+      let doc: Document = document
+      let active: Element | null = document.activeElement
+      for (let i = 0; i < 10 && active && (active.tagName === "IFRAME" || active.tagName === "FRAME"); i += 1) {
+        try {
+          const inner = (active as HTMLIFrameElement).contentDocument
+          if (!inner) break
+          doc = inner
+          active = inner.activeElement
+        } catch {
+          break
+        }
+      }
+      return doc.execCommand("insertText", false, text)
+    },
+    args: [value],
+  })
+  if (!typed?.result) await runPageOp(tabId, "setValue", { ref, value }, frameId)
+  const read = await runPageOp<{ found: boolean; value?: string }>(tabId, "readValue", { ref }, frameId)
+  return read.value ?? value
 }
 
 /**
