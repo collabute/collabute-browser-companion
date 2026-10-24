@@ -1,5 +1,5 @@
 import { requestSiteAccess } from "./permissions"
-import { desktopPairLink, gatewayEnvironmentLabel } from "./shared"
+import { gatewayEnvironmentLabel, pairPageUrl } from "./shared"
 
 const app = document.querySelector<HTMLElement>("#app")!
 
@@ -15,7 +15,7 @@ function render(status: Status) {
   if (!status.connected) {
     app.innerHTML = `<header><h1>Flow in Chrome</h1>${badge(origin)}</header><p>Let Flow work in this browser, where you're already signed in.</p><button id="connect">Connect to Collabute</button><p class="hint">Opens the Collabute app to finish.</p>`
     document.querySelector<HTMLButtonElement>("#connect")!.onclick = () => {
-      void chrome.tabs.create({ url: desktopPairLink() })
+      void chrome.tabs.create({ url: pairPageUrl() })
       window.close()
     }
     return

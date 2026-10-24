@@ -1,6 +1,6 @@
 import { AgentConnection } from "./agent/connection"
 import { ChromeExecutor } from "./agent/executor"
-import { DEFAULT_GATEWAY_ORIGIN, desktopPairLink, type CompanionConfig } from "./shared"
+import { DEFAULT_GATEWAY_ORIGIN, pairPageUrl, type CompanionConfig } from "./shared"
 
 type Message = { type: "PAIR"; code: string } | { type: "STATUS" } | { type: "UNPAIR" }
 
@@ -85,10 +85,10 @@ chrome.runtime.onStartup.addListener(() => void connection.ensure())
 chrome.runtime.onInstalled.addListener(async (details) => {
   void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 })
   void connection.ensure()
-  // Just installed: ask the desktop app to pair this browser. Chrome asks
-  // "Open Collabute?" once; the app then opens the pair page with a code.
+  // Just installed: pair with the desktop app. The pair page opens the app
+  // (the browser asks "Open Collabute?" once) and collects the code.
   if (details.reason === "install" && !(await config()).credential) {
-    await chrome.tabs.create({ url: desktopPairLink() })
+    await chrome.tabs.create({ url: pairPageUrl() })
   }
 })
 void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 })
