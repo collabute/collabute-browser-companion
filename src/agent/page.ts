@@ -33,6 +33,21 @@ export async function runPageOp<T>(tabId: number, op: PageOp, arg?: unknown): Pr
 
 export const snapshotPage = (tabId: number) => runPageOp<RawSnapshot>(tabId, "snapshot")
 
+export interface PageState {
+  visibility: DocumentVisibilityState
+  textLength: number
+}
+
+/** Whether the page is drawn (visible) and how much text it shows. */
+export async function pageState(tabId: number): Promise<PageState> {
+  const [result] = await chrome.scripting.executeScript({
+    target: { tabId },
+    world: "ISOLATED",
+    func: () => ({ visibility: document.visibilityState, textLength: document.body?.innerText.length ?? 0 }),
+  })
+  return (result?.result as PageState) ?? { visibility: "hidden", textLength: 0 }
+}
+
 export const signInProbe = (tabId: number) => runPageOp<SignInSignals>(tabId, "signInProbe")
 
 /** Resolves once the tab has loaded (or the time runs out). */

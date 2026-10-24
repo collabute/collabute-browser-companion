@@ -1,6 +1,6 @@
 import { hideHandoffBar, showHandoffBar, type HandoffBarAction } from "./handoff-bar"
-import { runPageOp, signInProbe, snapshotPage, waitForLoad, waitForSettle } from "./page"
-import { bringToFront, isFlowTab, listFlowTabs, openFlowTab, userActiveTab } from "./tabs"
+import { pageState, runPageOp, signInProbe, snapshotPage, waitForLoad, waitForSettle, type PageState } from "./page"
+import { bringToFront, isFlowTab, listFlowTabs, openFlowTab, showInFlowWindow, userActiveTab } from "./tabs"
 import { ClientToolError, toClientToolError } from "./vendor/errors"
 import { isPrivateNetworkUrl, normalizeAddress } from "./vendor/navigation-policy"
 import { looksLikeSignIn } from "./vendor/sign-in"
@@ -25,6 +25,11 @@ const RESUME_COUNTDOWN_SECONDS = 3
 const USER_STEP_MESSAGE_MAX = 160
 const USER_STEP_REASONS: readonly UserStepReason[] = ["sign_in", "captcha", "verification", "other"]
 const LAST_TAB_KEY = "flowLastTabId"
+/** Below this much text a page hasn't really rendered yet. */
+const RENDERED_TEXT = 200
+/** How long to wait for an app to fetch and draw its content. */
+const RENDER_WAIT_MS = 3_000
+const RENDER_WAIT_SHOWN_MS = 4_500
 
 interface UserStep {
   tabId: number
@@ -96,6 +101,7 @@ export class ChromeExecutor {
         return this.open(args, deadline)
       case "browserSnapshot": {
         const tabId = await this.resolveTab(args)
+        const page = await this.ensureRendered(tabId)
         const raw = await snapshotPage(tabId)
         const formatted = formatSnapshot(raw)
         return {
@@ -106,16 +112,18 @@ export class ChromeExecutor {
           elementCount: formatted.elementCount,
           truncated: formatted.truncated,
           signInRequired: await signInRequired(tabId),
+          page,
         }
       }
       case "browserRead": {
         const tabId = await this.resolveTab(args)
+        const page = await this.ensureRendered(tabId)
         const maxChars = typeof args.maxChars === "number" && args.maxChars > 0 ? args.maxChars : DEFAULT_READ_CHARS
         const { markdown, truncated } = await runPageOp<{ markdown: string; truncated: boolean }>(tabId, "read", {
           maxChars,
         })
         const tab = await chrome.tabs.get(tabId)
-        return { tabId: tabKey(tabId), url: tab.url ?? "", title: tab.title ?? "", markdown, truncated }
+        return { tabId: tabKey(tabId), url: tab.url ?? "", title: tab.title ?? "", markdown, truncated, page }
       }
       case "browserClick":
         return this.click(args, deadline)
@@ -148,6 +156,30 @@ export class ChromeExecutor {
       default:
         throw new ClientToolError("INTERNAL", `Unknown browser tool: ${String(call.name)}`)
     }
+  }
+
+  /**
+   * Waits for a page to show its content: apps fetch it after "loaded".
+   * Still nothing and the tab is hidden: show it in Flow's window (some apps
+   * draw nothing in a hidden tab) and wait again. The result says what
+   * happened, so an empty read can be explained.
+   */
+  private async ensureRendered(tabId: number): Promise<PageState & { shownInWindow?: boolean }> {
+    const waitForText = async (ms: number): Promise<PageState> => {
+      const until = Date.now() + ms
+      let state = await pageState(tabId)
+      while (state.textLength < RENDERED_TEXT && Date.now() < until) {
+        await new Promise((resolve) => setTimeout(resolve, 400))
+        state = await pageState(tabId)
+      }
+      return state
+    }
+    const first = await waitForText(RENDER_WAIT_MS)
+    if (first.textLength >= RENDERED_TEXT || first.visibility !== "hidden" || !(await isFlowTab(tabId))) {
+      return first
+    }
+    await showInFlowWindow(tabId)
+    return { ...(await waitForText(RENDER_WAIT_SHOWN_MS)), shownInWindow: true }
   }
 
   private async listTabs() {

@@ -65,6 +65,39 @@ export async function userActiveTab(): Promise<chrome.tabs.Tab | null> {
   return tab ?? null
 }
 
+const FLOW_WINDOW_KEY = "flowWindowId"
+const FLOW_WINDOW_WIDTH = 520
+const FLOW_WINDOW_HEIGHT = 760
+
+/**
+ * Some apps (X, canvases, long virtual lists) build nothing in a hidden tab:
+ * the browser doesn't draw it, so they never learn what's on screen. Flow
+ * then shows its tab in a small window of its own at the edge of the screen,
+ * without focusing it: the user's keyboard and mouse stay where they are.
+ */
+export async function showInFlowWindow(tabId: number): Promise<void> {
+  const stored = (await chrome.storage.session.get(FLOW_WINDOW_KEY))[FLOW_WINDOW_KEY]
+  const existing = typeof stored === "number" ? await chrome.windows.get(stored).catch(() => null) : null
+  if (existing?.id !== undefined) {
+    const tab = await chrome.tabs.get(tabId)
+    if (tab.windowId !== existing.id) await chrome.tabs.move(tabId, { windowId: existing.id, index: -1 })
+    await chrome.tabs.update(tabId, { active: true })
+    return
+  }
+  const anchor = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null)
+  const right = (anchor?.left ?? 0) + (anchor?.width ?? 1440)
+  const created = await chrome.windows.create({
+    tabId,
+    focused: false,
+    type: "normal",
+    width: FLOW_WINDOW_WIDTH,
+    height: FLOW_WINDOW_HEIGHT,
+    left: Math.max(0, right - FLOW_WINDOW_WIDTH - 16),
+    top: (anchor?.top ?? 0) + 60,
+  })
+  if (created?.id !== undefined) await chrome.storage.session.set({ [FLOW_WINDOW_KEY]: created.id })
+}
+
 /** Hands a tab to the user: Chrome comes to the front on it. */
 export async function bringToFront(tabId: number): Promise<void> {
   const tab = await chrome.tabs.get(tabId)
