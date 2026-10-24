@@ -9,7 +9,7 @@ test("manifest asks only for what Flow in Chrome needs", async () => {
   assert.deepEqual(manifest.permissions, ["storage", "alarms", "tabs", "tabGroups", "scripting"])
   // Sites are asked for once, from a click on the pairing page, not at install.
   assert.deepEqual(manifest.host_permissions, ["https://api.collabute.ai/*"])
-  assert.deepEqual(manifest.optional_host_permissions, ["https://*/*", "http://*/*"])
+  assert.deepEqual(manifest.optional_host_permissions, ["<all_urls>"])
   assert.equal(manifest.content_scripts, undefined)
   for (const permission of ["debugger", "webRequest", "cookies", "history", "audioCapture"]) {
     assert.equal(manifest.permissions.includes(permission), false)

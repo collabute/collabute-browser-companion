@@ -1,4 +1,5 @@
 import { AgentConnection } from "./agent/connection"
+import { hasSiteAccess } from "./permissions"
 import { ChromeExecutor } from "./agent/executor"
 import { DEFAULT_GATEWAY_ORIGIN, pairPageUrl, type CompanionConfig } from "./shared"
 
@@ -19,6 +20,11 @@ async function forget(): Promise<void> {
 }
 
 const executor = new ChromeExecutor()
+// DEV builds only: lets a test harness run browser calls directly.
+if (DEFAULT_GATEWAY_ORIGIN !== "https://api.collabute.ai") {
+  ;(globalThis as { __flowExecute?: unknown }).__flowExecute = (call: Parameters<ChromeExecutor["execute"]>[0]) =>
+    executor.execute(call)
+}
 const connection = new AgentConnection(executor, {
   gatewayOrigin,
   credential: async () => (await config()).credential,
@@ -55,7 +61,7 @@ async function status() {
     connected: Boolean(current.credential),
     online: connection.current === "online",
     gatewayOrigin: await gatewayOrigin(),
-    canWorkOnSites: await chrome.permissions.contains({ origins: ["https://*/*", "http://*/*"] }),
+    canWorkOnSites: await hasSiteAccess(),
   }
 }
 

@@ -1,6 +1,7 @@
 import { hideHandoffBar, showHandoffBar, type HandoffBarAction } from "./handoff-bar"
 import { pageState, runPageOp, signInProbe, snapshotPage, waitForLoad, waitForSettle, type PageState } from "./page"
 import { bringToFront, isFlowTab, listFlowTabs, openFlowTab, showInFlowWindow, userActiveTab } from "./tabs"
+import { deepText, screenshot, SCREENSHOT_BELOW_TEXT } from "./deep-read"
 import { ClientToolError, toClientToolError } from "./vendor/errors"
 import { isPrivateNetworkUrl, normalizeAddress } from "./vendor/navigation-policy"
 import { looksLikeSignIn } from "./vendor/sign-in"
@@ -121,26 +122,39 @@ export class ChromeExecutor {
         const maxChars = typeof args.maxChars === "number" && args.maxChars > 0 ? args.maxChars : DEFAULT_READ_CHARS
         const read = await runPageOp<{ markdown: string; truncated: boolean }>(tabId, "read", { maxChars })
         let { markdown, truncated } = read
-        // The structured reader leaves out text inside buttons and similar
-        // controls; apps like X put whole conversations in them. When it
-        // finds next to nothing on a page that clearly has text, use the
-        // page's visible text as is.
-        let readMode: "structured" | "plain_text" = "structured"
-        if (markdown.trim().length < RENDERED_TEXT && page.textLength >= RENDERED_TEXT) {
-          const plain = await plainText(tabId, maxChars)
-          if (plain.text.length > markdown.length) {
-            markdown = plain.text
-            truncated = plain.truncated
-            readMode = "plain_text"
+        // The structured reader only sees ordinary page text. Apps like X
+        // put their content in frames, shadow DOM or controls; read those
+        // too. Still nothing (a canvas app): look at it.
+        let readMode: "structured" | "deep_text" | "screenshot" = "structured"
+        let screenshotUrl: string | null = null
+        if (markdown.trim().length < RENDERED_TEXT) {
+          const deep = await deepText(tabId, maxChars).catch(() => null)
+          if (deep && deep.text.length > markdown.trim().length) {
+            markdown = deep.text
+            truncated = deep.truncated
+            readMode = "deep_text"
           }
         }
-        const tab = await chrome.tabs.get(tabId)
+        let tab = await chrome.tabs.get(tabId)
+        if (markdown.trim().length < SCREENSHOT_BELOW_TEXT) {
+          // A screenshot needs the tab drawn and in front in its window.
+          if (!tab.active && (await isFlowTab(tabId))) {
+            await showInFlowWindow(tabId)
+            await new Promise((resolve) => setTimeout(resolve, 800))
+            tab = await chrome.tabs.get(tabId)
+          }
+          if (tab.active && tab.windowId !== undefined) {
+            screenshotUrl = await screenshot(tab.windowId)
+            if (screenshotUrl) readMode = "screenshot"
+          }
+        }
         return {
           tabId: tabKey(tabId),
           url: tab.url ?? "",
           title: tab.title ?? "",
           markdown,
           truncated,
+          ...(screenshotUrl ? { screenshot: screenshotUrl } : {}),
           page: { ...page, readLength: markdown.length, readMode },
         }
       }
@@ -395,26 +409,6 @@ export function parseTabKey(value: string): number | null {
   const match = /^t([0-9a-z]+)$/i.exec(value.trim())
   const id = match ? parseInt(match[1], 36) : /^\d+$/.test(value.trim()) ? Number(value.trim()) : NaN
   return Number.isSafeInteger(id) && id > 0 ? id : null
-}
-
-/** The page's visible text (main area when it has one), tidied and capped. */
-async function plainText(tabId: number, maxChars: number): Promise<{ text: string; truncated: boolean }> {
-  const [result] = await chrome.scripting.executeScript({
-    target: { tabId },
-    world: "ISOLATED",
-    func: (limit: number) => {
-      const root = document.querySelector("main, [role=main]") ?? document.body
-      const raw = ((root as HTMLElement | null)?.innerText ?? "")
-        .split("\n")
-        .map((line) => line.replace(/[ \t]+/g, " ").trim())
-        .filter((line, index, lines) => line || lines[index - 1])
-        .join("\n")
-        .trim()
-      return { text: raw.slice(0, limit), truncated: raw.length > limit }
-    },
-    args: [maxChars],
-  })
-  return (result?.result as { text: string; truncated: boolean }) ?? { text: "", truncated: false }
 }
 
 async function signInRequired(tabId: number): Promise<boolean> {

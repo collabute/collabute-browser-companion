@@ -86,15 +86,23 @@ export async function showInFlowWindow(tabId: number): Promise<void> {
   }
   const anchor = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null)
   const right = (anchor?.left ?? 0) + (anchor?.width ?? 1440)
-  const created = await chrome.windows.create({
-    tabId,
-    focused: false,
-    type: "normal",
-    width: FLOW_WINDOW_WIDTH,
-    height: FLOW_WINDOW_HEIGHT,
-    left: Math.max(0, right - FLOW_WINDOW_WIDTH - 16),
-    top: (anchor?.top ?? 0) + 60,
-  })
+  const base = { tabId, focused: false, type: "normal" as const }
+  // The edge of the user's window; if the browser rejects that spot (another
+  // screen layout), let it place the window itself.
+  const created =
+    (await chrome.windows
+      .create({
+        ...base,
+        width: FLOW_WINDOW_WIDTH,
+        height: FLOW_WINDOW_HEIGHT,
+        left: Math.max(0, right - FLOW_WINDOW_WIDTH - 16),
+        top: (anchor?.top ?? 0) + 60,
+      })
+      .catch(() => null)) ??
+    (await chrome.windows
+      .create({ ...base, width: FLOW_WINDOW_WIDTH, height: FLOW_WINDOW_HEIGHT })
+      .catch(() => null)) ??
+    (await chrome.windows.create(base))
   if (created?.id !== undefined) await chrome.storage.session.set({ [FLOW_WINDOW_KEY]: created.id })
 }
 

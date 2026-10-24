@@ -36,6 +36,10 @@ export const snapshotPage = (tabId: number) => runPageOp<RawSnapshot>(tabId, "sn
 export interface PageState {
   visibility: DocumentVisibilityState
   textLength: number
+  /** Why text may be missing: content in frames, shadow DOM or a canvas. */
+  frames?: number
+  shadowHosts?: number
+  canvases?: number
 }
 
 /** Whether the page is drawn (visible) and how much text it shows. */
@@ -43,7 +47,17 @@ export async function pageState(tabId: number): Promise<PageState> {
   const [result] = await chrome.scripting.executeScript({
     target: { tabId },
     world: "ISOLATED",
-    func: () => ({ visibility: document.visibilityState, textLength: document.body?.innerText.length ?? 0 }),
+    func: () => {
+      let shadowHosts = 0
+      for (const el of Array.from(document.querySelectorAll("*"))) if ((el as HTMLElement).shadowRoot) shadowHosts += 1
+      return {
+        visibility: document.visibilityState,
+        textLength: document.body?.innerText.length ?? 0,
+        frames: document.querySelectorAll("iframe, frame").length,
+        shadowHosts,
+        canvases: document.querySelectorAll("canvas").length,
+      }
+    },
   })
   return (result?.result as PageState) ?? { visibility: "hidden", textLength: 0 }
 }
