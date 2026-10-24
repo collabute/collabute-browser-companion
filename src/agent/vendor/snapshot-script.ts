@@ -774,6 +774,33 @@ export function collabutePageScript(op: PageOp, arg: any): any {
     };
   };
 
+  /**
+   * Clicks the way a mouse does: pointer and mouse down/up, then click. Many
+   * web apps (Telegram's chat list, menus, React Aria buttons) act on
+   * pointerdown or mousedown and ignore a bare element.click().
+   */
+  const pressLikeAUser = (el: HTMLElement) => {
+    el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" as ScrollBehavior });
+    const rect = el.getBoundingClientRect();
+    const clientX = rect.left + rect.width / 2;
+    const clientY = rect.top + rect.height / 2;
+    // The event goes to the innermost element under the point, as a real click would.
+    const hit = (el.getRootNode() as Document | ShadowRoot).elementFromPoint(clientX, clientY);
+    const target = hit && el.contains(hit) ? (hit as HTMLElement) : el;
+    const view = el.ownerDocument.defaultView ?? window;
+    const mouse = { bubbles: true, cancelable: true, composed: true, view, clientX, clientY, button: 0 };
+    const pointer = { ...mouse, pointerId: 1, pointerType: "mouse", isPrimary: true };
+    const Pointer = (view as any).PointerEvent ?? MouseEvent;
+    target.dispatchEvent(new Pointer("pointerover", pointer));
+    target.dispatchEvent(new MouseEvent("mouseover", mouse));
+    target.dispatchEvent(new Pointer("pointerdown", { ...pointer, buttons: 1 }));
+    target.dispatchEvent(new MouseEvent("mousedown", { ...mouse, buttons: 1 }));
+    el.focus?.({ preventScroll: true });
+    target.dispatchEvent(new Pointer("pointerup", pointer));
+    target.dispatchEvent(new MouseEvent("mouseup", mouse));
+    target.click();
+  };
+
   const findOption = (options: string[], wanted: string): number => {
     const target = norm(wanted).toLowerCase();
     let index = options.findIndex((o) => o.toLowerCase() === target);
@@ -930,7 +957,7 @@ export function collabutePageScript(op: PageOp, arg: any): any {
         if (index < 0) return { ok: false };
         clickable = members[index] as HTMLElement;
       }
-      clickable.click();
+      pressLikeAUser(clickable);
       return { ok: true };
     }
     case "focus": {
