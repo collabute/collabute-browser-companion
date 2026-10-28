@@ -140,12 +140,75 @@ export function waitForLoad(tabId: number, timeoutMs: number): Promise<void> {
   })
 }
 
-/** After a click: the page has settled (navigation done, or nothing changed). */
-export async function waitForSettle(tabId: number, quietMs: number, maxMs: number): Promise<void> {
+/**
+ * Starts noting when the page last changed (a MutationObserver in Flow's
+ * isolated world, kept across calls). Call it before an action, so
+ * waitForSettle sees the changes the action makes.
+ */
+export async function trackActivity(tabId: number, frameId = 0): Promise<void> {
+  await chrome.scripting
+    .executeScript({
+      target: { tabId, frameIds: [frameId] },
+      world: "ISOLATED",
+      func: () => {
+        const scope = globalThis as unknown as { __flowActivity?: { last: number } }
+        if (scope.__flowActivity) {
+          scope.__flowActivity.last = Date.now()
+          return
+        }
+        const state = { last: Date.now() }
+        new MutationObserver(() => {
+          state.last = Date.now()
+        }).observe(document.documentElement, { childList: true, subtree: true, characterData: true })
+        scope.__flowActivity = state
+      },
+    })
+    .catch(() => undefined)
+}
+
+/** How long ago the page last changed, in ms (0 when unknown). */
+async function quietFor(tabId: number, frameId: number): Promise<number> {
+  const [result] = await chrome.scripting
+    .executeScript({
+      target: { tabId, frameIds: [frameId] },
+      world: "ISOLATED",
+      func: () => {
+        const state = (globalThis as unknown as { __flowActivity?: { last: number } }).__flowActivity
+        return state ? Date.now() - state.last : 0
+      },
+    })
+    .catch(() => [])
+  return typeof result?.result === "number" ? result.result : 0
+}
+
+/** Changes in this window count as the click's own (a menu opening, a chat loading). */
+const SETTLE_MIN_MS = 120
+/** No change for this long: the page is done reacting. */
+const SETTLE_QUIET_MS = 300
+const SETTLE_POLL_MS = 80
+/** Without a navigation, never longer than this. */
+const SETTLE_MAX_MS = 2_000
+
+/**
+ * After a click: the page has settled. A navigation waits for the load;
+ * otherwise it ends once the page hasn't changed for a moment (apps like
+ * Telegram settle in a few hundred ms), and at maxMs at the latest. The poll
+ * runs here in the service worker: a background tab's own timers are slowed
+ * to once a second.
+ */
+export async function waitForSettle(tabId: number, loadMaxMs: number, frameId = 0): Promise<number> {
   const started = Date.now()
-  await new Promise((resolve) => setTimeout(resolve, Math.min(quietMs, maxMs)))
-  const tab = await chrome.tabs.get(tabId).catch(() => null)
-  if (tab?.status === "loading") {
-    await waitForLoad(tabId, Math.max(0, maxMs - (Date.now() - started)))
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS))
+    const elapsed = Date.now() - started
+    const tab = await chrome.tabs.get(tabId).catch(() => null)
+    if (!tab) return elapsed
+    if (tab.status === "loading") {
+      await waitForLoad(tabId, Math.max(0, loadMaxMs - elapsed))
+      return Date.now() - started
+    }
+    // A page that never stops changing (a ticker, a live feed) doesn't hold it up.
+    if (elapsed >= SETTLE_MAX_MS) return elapsed
+    if (elapsed >= SETTLE_MIN_MS && (await quietFor(tabId, frameId)) >= SETTLE_QUIET_MS) return Date.now() - started
   }
 }

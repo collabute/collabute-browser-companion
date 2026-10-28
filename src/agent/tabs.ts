@@ -29,9 +29,8 @@ export async function openFlowTab(url: string): Promise<chrome.tabs.Tab> {
   const ids = await flowTabIds()
   ids.add(tab.id)
   await saveFlowTabIds(ids)
-  await addToGroup(tab).catch(() => {
-    // Grouping is cosmetic; the tab still works.
-  })
+  // Grouping is cosmetic: the page loads meanwhile, and the tab works either way.
+  void addToGroup(tab).catch(() => undefined)
   return tab
 }
 
@@ -50,11 +49,12 @@ async function addToGroup(tab: chrome.tabs.Tab): Promise<void> {
 export async function listFlowTabs(): Promise<chrome.tabs.Tab[]> {
   const ids = await flowTabIds()
   const tabs: chrome.tabs.Tab[] = []
-  for (const id of ids) {
-    const tab = await chrome.tabs.get(id).catch(() => null)
+  const found = await Promise.all([...ids].map((id) => chrome.tabs.get(id).catch(() => null)))
+  ;[...ids].forEach((id, index) => {
+    const tab = found[index]
     if (tab) tabs.push(tab)
     else ids.delete(id)
-  }
+  })
   await saveFlowTabIds(ids)
   return tabs.reverse()
 }
@@ -104,6 +104,65 @@ export async function showInFlowWindow(tabId: number): Promise<void> {
       .catch(() => null)) ??
     (await chrome.windows.create(base))
   if (created?.id !== undefined) await chrome.storage.session.set({ [FLOW_WINDOW_KEY]: created.id })
+}
+
+const SHOWN_HOSTS_KEY = "flowShownHosts"
+/**
+ * Apps known to draw nothing in a hidden tab. Others join the list the first
+ * time Flow had to show them (see rememberNeedsShowing).
+ */
+const DRAWS_ONLY_WHEN_SHOWN = ["web.telegram.org", "x.com", "twitter.com", "web.whatsapp.com"]
+
+const hostOf = (url: string | undefined): string | null => {
+  try {
+    return url ? new URL(url).hostname.replace(/^www\./, "") : null
+  } catch {
+    return null
+  }
+}
+
+/** Whether this site has to be shown (Flow's window) before it draws anything. */
+export async function needsShowing(url: string | undefined): Promise<boolean> {
+  const host = hostOf(url)
+  if (!host) return false
+  if (DRAWS_ONLY_WHEN_SHOWN.includes(host)) return true
+  const stored = (await chrome.storage.local.get(SHOWN_HOSTS_KEY))[SHOWN_HOSTS_KEY]
+  return Array.isArray(stored) && stored.includes(host)
+}
+
+/** Next time this site opens straight in Flow's window, without waiting first. */
+export async function rememberNeedsShowing(url: string | undefined): Promise<void> {
+  const host = hostOf(url)
+  if (!host || DRAWS_ONLY_WHEN_SHOWN.includes(host)) return
+  const stored = (await chrome.storage.local.get(SHOWN_HOSTS_KEY))[SHOWN_HOSTS_KEY]
+  const hosts = Array.isArray(stored) ? stored.filter((h): h is string => typeof h === "string") : []
+  if (hosts.includes(host)) return
+  await chrome.storage.local.set({ [SHOWN_HOSTS_KEY]: [host, ...hosts].slice(0, 50) })
+}
+
+/**
+ * A Flow tab already showing this page (same site and path), so opening it
+ * again doesn't reload a heavy app like Telegram. Only the #part may differ.
+ */
+export async function flowTabShowing(url: string): Promise<chrome.tabs.Tab | null> {
+  let target: URL
+  try {
+    target = new URL(url)
+  } catch {
+    return null
+  }
+  for (const tab of await listFlowTabs()) {
+    if (!tab.url || tab.status === "loading") continue
+    try {
+      const open = new URL(tab.url)
+      if (open.origin === target.origin && open.pathname === target.pathname && open.search === target.search) {
+        return tab
+      }
+    } catch {
+      // Not a web page.
+    }
+  }
+  return null
 }
 
 /** Hands a tab to the user: Chrome comes to the front on it. */

@@ -5,12 +5,23 @@ import {
   runPageOp,
   signInProbe,
   snapshotPage,
+  trackActivity,
   waitForLoad,
   waitForSettle,
   type PageState,
 } from "./page"
 import { parseCheckboxValue } from "./vendor/checkbox-value"
-import { bringToFront, isFlowTab, listFlowTabs, openFlowTab, showInFlowWindow, userActiveTab } from "./tabs"
+import {
+  bringToFront,
+  flowTabShowing,
+  isFlowTab,
+  listFlowTabs,
+  needsShowing,
+  openFlowTab,
+  rememberNeedsShowing,
+  showInFlowWindow,
+  userActiveTab,
+} from "./tabs"
 import { deepText, screenshot, SCREENSHOT_BELOW_TEXT } from "./deep-read"
 import { ClientToolError, toClientToolError } from "./vendor/errors"
 import { isPrivateNetworkUrl, normalizeAddress } from "./vendor/navigation-policy"
@@ -41,6 +52,7 @@ const RENDERED_TEXT = 200
 /** How long to wait for an app to fetch and draw its content. */
 const RENDER_WAIT_MS = 3_000
 const RENDER_WAIT_SHOWN_MS = 4_500
+const RENDER_POLL_MS = 150
 
 interface UserStep {
   tabId: number
@@ -50,6 +62,19 @@ interface UserStep {
   startKey: string
   keepControl: boolean
   finish: (status: BrowserWaitForUserResult["status"]) => void
+}
+
+/** The page's elements as browserSnapshot reports them. */
+async function pageSnapshot(tabId: number) {
+  const raw = await snapshotPage(tabId)
+  const formatted = formatSnapshot(raw)
+  return {
+    url: raw.url,
+    title: raw.title,
+    snapshot: formatted.text,
+    elementCount: formatted.elementCount,
+    truncated: formatted.truncated,
+  }
 }
 
 const stringArg = (args: Record<string, unknown>, key: string): string | undefined => {
@@ -113,18 +138,8 @@ export class ChromeExecutor {
       case "browserSnapshot": {
         const tabId = await this.resolveTab(args)
         const page = await this.ensureRendered(tabId)
-        const raw = await snapshotPage(tabId)
-        const formatted = formatSnapshot(raw)
-        return {
-          tabId: tabKey(tabId),
-          url: raw.url,
-          title: raw.title,
-          snapshot: formatted.text,
-          elementCount: formatted.elementCount,
-          truncated: formatted.truncated,
-          signInRequired: await signInRequired(tabId),
-          page,
-        }
+        const [snapshot, signIn] = await Promise.all([pageSnapshot(tabId), signInRequired(tabId)])
+        return { tabId: tabKey(tabId), ...snapshot, signInRequired: signIn, page }
       }
       case "browserRead": {
         const tabId = await this.resolveTab(args)
@@ -209,7 +224,7 @@ export class ChromeExecutor {
       const until = Date.now() + ms
       let state = await pageState(tabId)
       while (state.textLength < RENDERED_TEXT && Date.now() < until) {
-        await new Promise((resolve) => setTimeout(resolve, 400))
+        await new Promise((resolve) => setTimeout(resolve, RENDER_POLL_MS))
         state = await pageState(tabId)
       }
       return state
@@ -219,7 +234,13 @@ export class ChromeExecutor {
       return first
     }
     await showInFlowWindow(tabId)
-    return { ...(await waitForText(RENDER_WAIT_SHOWN_MS)), shownInWindow: true }
+    const shown = await waitForText(RENDER_WAIT_SHOWN_MS)
+    // It drew once shown: next time it opens straight in Flow's window.
+    if (shown.textLength >= RENDERED_TEXT) {
+      const tab = await chrome.tabs.get(tabId).catch(() => null)
+      await rememberNeedsShowing(tab?.url)
+    }
+    return { ...shown, shownInWindow: true }
   }
 
   private async listTabs() {
@@ -265,9 +286,14 @@ export class ChromeExecutor {
       )
     }
     const current = await lastTabId()
+    // Already open in a Flow tab: use it as is. Reloading Telegram costs seconds.
+    const showing = args.newTab !== true && !this.step ? await flowTabShowing(url) : null
     const reuse = args.newTab !== true && current && (await isFlowTab(current)) && !this.step
     let tabId: number
-    if (reuse) {
+    if (showing?.id !== undefined) {
+      tabId = showing.id
+      if (new URL(url).hash && showing.url !== url) await chrome.tabs.update(tabId, { url })
+    } else if (reuse) {
       tabId = current
       await chrome.tabs.update(tabId, { url })
     } else {
@@ -276,12 +302,23 @@ export class ChromeExecutor {
     }
     await setLastTabId(tabId)
     await waitForLoad(tabId, Math.max(0, deadline - Date.now() - 1_000))
+    // Apps that draw nothing in a hidden tab go straight to Flow's window.
+    if (await needsShowing(url)) {
+      const tab = await chrome.tabs.get(tabId)
+      if (!tab.active) await showInFlowWindow(tabId)
+    }
+    // The page comes with the result, so Flow needn't ask for it next. A
+    // sign-in wall goes to the user instead; its little text isn't waited on.
+    const signIn = await signInRequired(tabId)
+    const page = signIn ? null : await this.ensureRendered(tabId)
+    const snapshot = page ? await pageSnapshot(tabId).catch(() => null) : null
     const tab = await chrome.tabs.get(tabId)
     return {
       tabId: tabKey(tabId),
       url: tab.url ?? url,
       title: tab.title ?? "",
-      signInRequired: await signInRequired(tabId),
+      signInRequired: signIn,
+      ...(snapshot ? { ...snapshot, page } : {}),
     }
   }
 
@@ -318,11 +355,22 @@ export class ChromeExecutor {
         throw new ClientToolError("NAVIGATION_FAILED", `That link goes to a local or private address (${target}).`)
       }
     }
+    await trackActivity(tabId, frameId)
     const { ok } = await runPageOp<{ ok: boolean }>(tabId, "domClick", { ref }, frameId)
     if (!ok) throw new ClientToolError("REF_NOT_FOUND", `Element ${agentRef} is not on the page. Take a new snapshot.`)
-    await waitForSettle(tabId, 1_200, Math.max(0, Math.min(15_000, deadline - Date.now() - 1_000)))
+    await waitForSettle(tabId, Math.max(0, Math.min(15_000, deadline - Date.now() - 1_000)), frameId)
     const tab = await chrome.tabs.get(tabId)
-    return { tabId: tabKey(tabId), url: tab.url ?? "", title: tab.title ?? "", navigated: (tab.url ?? "") !== before }
+    // The page as it is now comes with the result, so Flow needn't ask for it.
+    // A click the user approved (Send) ends the task: nothing more to read.
+    const approved = Boolean(stringArg(args, "approvedLabel"))
+    const snapshot = approved ? null : await pageSnapshot(tabId).catch(() => null)
+    return {
+      tabId: tabKey(tabId),
+      url: tab.url ?? "",
+      title: tab.title ?? "",
+      navigated: (tab.url ?? "") !== before,
+      ...(snapshot ?? {}),
+    }
   }
 
   /**
