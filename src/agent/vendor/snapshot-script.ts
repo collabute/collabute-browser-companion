@@ -48,6 +48,14 @@ export function collabutePageScript(op: PageOp, arg: any): any {
   const FILLED_ATTR = "data-collabute-filled";
   const MAX_LINKS = 40;
   const MAX_ELEMENTS = 800;
+  /** Controls by tag or role. Options, tree items and the like are in lists and menus. */
+  const CORE_INTERACTIVE_SELECTOR = [
+    "input", "textarea", "select", "button", "summary", "a[href]",
+    "[contenteditable='']", "[contenteditable='true']", "[contenteditable='plaintext-only']",
+    "[role=textbox]", "[role=searchbox]", "[role=combobox]", "[role=radiogroup]", "[role=checkbox]", "[role=switch]",
+    "[role=button]", "[role=link]", "[role=tab]", "[role=menuitem]", "[role=menuitemcheckbox]",
+    "[role=menuitemradio]", "[role=option]", "[role=treeitem]",
+  ].join(", ");
 
   const norm = (value: string | null | undefined): string =>
     (value ?? "").replace(/\s+/g, " ").trim();
@@ -325,10 +333,36 @@ export function collabutePageScript(op: PageOp, arg: any): any {
     // Native radios inside an ARIA radiogroup are reported as their own group.
     if (role === "radiogroup") return el.querySelector("input[type=radio]") ? null : "radio";
     if (role === "checkbox" || role === "switch") return "checkbox";
-    if (role === "button" || role === "tab" || role === "menuitem" || role === "option") return "button";
+    if (
+      role === "button" ||
+      role === "tab" ||
+      role === "menuitem" ||
+      role === "menuitemcheckbox" ||
+      role === "menuitemradio" ||
+      role === "option" ||
+      role === "treeitem" ||
+      role === "combobox"
+    ) {
+      return "button";
+    }
+    if (role === "searchbox") return "editable";
     if (role === "link") return "link";
+    // A plain box an app made clickable (focusable or with a click handler,
+    // pointer cursor, no controls inside): list rows, cards, chips.
+    if (!role && (el.hasAttribute("onclick") || (el.hasAttribute("tabindex") && Number(el.getAttribute("tabindex")) >= 0))) {
+      return clickableBox(el) ? "button" : null;
+    }
     return null;
   };
+
+  function clickableBox(el: Element): boolean {
+    if (el === el.ownerDocument.body || el === el.ownerDocument.documentElement) return false;
+    const view = el.ownerDocument.defaultView;
+    if (!view || view.getComputedStyle(el).cursor !== "pointer") return false;
+    if (el.querySelector(CORE_INTERACTIVE_SELECTOR)) return false;
+    const text = norm((el as HTMLElement).innerText || el.textContent);
+    return text.length > 0 && text.length <= 200;
+  }
 
   const isReadOnly = (el: Element): boolean =>
     (el as HTMLInputElement).readOnly === true || el.getAttribute("aria-readonly") === "true";
@@ -534,10 +568,9 @@ export function collabutePageScript(op: PageOp, arg: any): any {
 
   const HEADING_SELECTOR = "h1, h2, h3, h4, h5, h6, [role=heading]";
   const INTERACTIVE_SELECTOR = [
-    "input", "textarea", "select", "button", "summary", "a[href]",
-    "[contenteditable='']", "[contenteditable='true']", "[contenteditable='plaintext-only']",
-    "[role=textbox]", "[role=radiogroup]", "[role=checkbox]", "[role=switch]",
-    "[role=button]", "[role=link]", "[role=tab]", "[role=menuitem]",
+    CORE_INTERACTIVE_SELECTOR,
+    // Plain boxes made clickable; kindOf keeps only real ones (clickableBox).
+    "[onclick]:not([role])", "[tabindex]:not([role]):not([tabindex^='-'])",
   ].join(", ");
 
   const snapshot = () => {
@@ -571,7 +604,10 @@ export function collabutePageScript(op: PageOp, arg: any): any {
           elements.push(describe(key, kind, section));
           continue;
         }
-        if (kind === "link") {
+        // Links within the app (#chat, javascript:) are its controls, like
+        // Telegram's chat rows; only links to other pages are capped.
+        const href = node.getAttribute("href") || "";
+        if (kind === "link" && !/^(#|javascript:)/i.test(href.trim())) {
           if (links >= MAX_LINKS) {
             omittedLinks += 1;
             continue;
