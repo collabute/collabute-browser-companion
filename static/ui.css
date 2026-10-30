@@ -13,3 +13,5 @@ button:disabled { cursor: wait; opacity: .6; }
 .status { display: flex; align-items: center; gap: 8px; margin-top: 16px; border: 1px solid #333338; border-radius: 10px; padding: 12px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #47c77b; }.dot.off { background: #777; }
 .error { color: #fb7185; }.hint { margin-top: 14px; font-size: 11px; }
+.dot.pending { background: #7b8cff; }
+button.secondary { background: transparent; color: #a1a1aa; border: 1px solid #333338; }

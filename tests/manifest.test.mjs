@@ -4,15 +4,16 @@ import { readFile } from "node:fs/promises"
 
 const iconSizes = [16, 32, 48, 128]
 
-test("manifest limits the companion to Google Meet and Collabute APIs", async () => {
+test("manifest asks only for what Flow in Chrome needs", async () => {
   const manifest = JSON.parse(await readFile(new URL("../static/manifest.json", import.meta.url), "utf8"))
-  assert.deepEqual(manifest.permissions, ["storage", "alarms"])
+  assert.deepEqual(manifest.permissions, ["storage", "alarms", "tabs", "tabGroups", "scripting"])
+  // Sites are asked for once, from a click on the pairing page, not at install.
   assert.deepEqual(manifest.host_permissions, ["https://api.collabute.ai/*"])
-  assert.deepEqual(manifest.content_scripts[0].matches, ["https://meet.google.com/*"])
-  assert.equal(manifest.host_permissions.includes("<all_urls>"), false)
-  assert.equal(manifest.permissions.includes("tabs"), false)
-  assert.equal(manifest.permissions.includes("webRequest"), false)
-  assert.equal(manifest.permissions.includes("audioCapture"), false)
+  assert.deepEqual(manifest.optional_host_permissions, ["<all_urls>"])
+  assert.equal(manifest.content_scripts, undefined)
+  for (const permission of ["debugger", "webRequest", "cookies", "history", "audioCapture"]) {
+    assert.equal(manifest.permissions.includes(permission), false)
+  }
   assert.deepEqual(manifest.icons, {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",

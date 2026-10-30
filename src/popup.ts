@@ -1,45 +1,41 @@
-import { gatewayEnvironmentLabel } from "./shared"
+import { requestSiteAccess } from "./permissions"
+import { gatewayEnvironmentLabel, pairPageUrl } from "./shared"
 
 const app = document.querySelector<HTMLElement>("#app")!
 
-function environmentBadge(gatewayOrigin: string) {
+type Status = { connected?: boolean; online?: boolean; gatewayOrigin?: string; canWorkOnSites?: boolean }
+
+function badge(gatewayOrigin: string) {
   const environment = gatewayEnvironmentLabel(gatewayOrigin)
-  return `<span class="environment ${environment === "DEV" ? "dev" : ""}">${environment}</span>`
+  return environment === "DEV" ? `<span class="environment dev">DEV</span>` : ""
 }
 
-function renderConnected(gatewayOrigin: string) {
-  app.innerHTML = `<header><h1>Collabute Companion</h1>${environmentBadge(gatewayOrigin)}</header><div class="status"><span class="dot"></span><span>Connected and ready for Google Meet</span></div><p class="hint">Participant names and active-speaker signals are sent only while you are in a Google Meet.</p>`
-}
-
-function renderPair(gatewayOrigin: string, error = "") {
-  app.innerHTML = `<header><h1>Connect Collabute Companion</h1>${environmentBadge(gatewayOrigin)}</header><p>Paste the one-time pairing code from Meeting Notetaker setup.</p><label for="code">Pairing code</label><input id="code" autocomplete="off" spellcheck="false" placeholder="Paste code"><button id="pair">Connect</button>${error ? `<p class="error">${error}</p>` : ""}`
-  const code = document.querySelector<HTMLInputElement>("#code")!
-  document.querySelector<HTMLButtonElement>("#pair")!.onclick = () => {
-    const button = document.querySelector<HTMLButtonElement>("#pair")!
-    button.disabled = true
-    chrome.runtime.sendMessage(
-      { type: "PAIR", code: code.value.trim() },
-      (response: { ok: boolean; error?: string }) =>
-        response?.ok
-          ? loadStatus()
-          : renderPair(gatewayOrigin, response?.error || "Pairing failed."),
-    )
+function render(status: Status) {
+  const origin = status.gatewayOrigin || "https://api.collabute.ai"
+  if (!status.connected) {
+    app.innerHTML = `<header><h1>Flow in Chrome</h1>${badge(origin)}</header><p>Let Flow work in this browser, where you're already signed in.</p><button id="connect">Connect to Collabute</button><p class="hint">Opens the Collabute app to finish.</p>`
+    document.querySelector<HTMLButtonElement>("#connect")!.onclick = () => {
+      void chrome.tabs.create({ url: pairPageUrl() })
+      window.close()
+    }
+    return
   }
+  const line = status.online ? "Connected. Flow can work in this browser." : "Connecting to Flow…"
+  app.innerHTML = `<header><h1>Flow in Chrome</h1>${badge(origin)}</header><div class="status"><span class="dot${status.online ? "" : " pending"}"></span><span>${line}</span></div>${
+    status.canWorkOnSites
+      ? `<p class="hint">Flow works in background tabs grouped under "Flow". It never presses Send, Buy or Submit for you.</p>`
+      : `<p class="hint">Flow can't open sites yet.</p><button id="allow">Let Flow work on websites</button>`
+  }<button id="disconnect" class="secondary">Disconnect</button>`
+  document.querySelector<HTMLButtonElement>("#allow")?.addEventListener("click", async () => {
+    await requestSiteAccess()
+    load()
+  })
+  document.querySelector<HTMLButtonElement>("#disconnect")!.onclick = () =>
+    chrome.runtime.sendMessage({ type: "UNPAIR" }, () => load())
 }
 
-function loadStatus() {
-  chrome.runtime.sendMessage(
-    { type: "STATUS" },
-    (response: {
-      ok: boolean
-      data?: { connected?: boolean; gatewayOrigin?: string }
-    }) => {
-      const gatewayOrigin = response?.data?.gatewayOrigin || "https://api.collabute.ai"
-      response?.data?.connected
-        ? renderConnected(gatewayOrigin)
-        : renderPair(gatewayOrigin)
-    },
-  )
+function load() {
+  chrome.runtime.sendMessage({ type: "STATUS" }, (response: { ok: boolean; data?: Status }) => render(response?.data ?? {}))
 }
 
-loadStatus()
+load()
