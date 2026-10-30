@@ -65,7 +65,7 @@ Select **No, I am not using remote code**. All executable JavaScript is bundled 
 
 ### User data categories and certifications
 
-Select **Authentication information**, **Personally identifiable information**, **Web history**, **User activity**, and **Website content**. The device credential is authentication information; pages Flow reads can show names and email addresses, which is personally identifiable information; URLs of the pages Flow works on are web history; Flow's clicks and the user's handoff choices are user activity; page text, structure and screenshots are website content. Certify all three declarations: Collabute does not sell or transfer user data except to provide the requested service, does not use it for unrelated purposes, and does not use it for creditworthiness or lending.
+Select **Authentication information**, **Personally identifiable information**, **Personal communications**, **Web history**, **User activity**, and **Website content**. The device credential is authentication information; pages Flow reads can show names and email addresses, which is personally identifiable information; chat and email pages Flow reads at the user's request are personal communications; URLs of the pages Flow works on are web history; Flow's clicks and the user's handoff choices are user activity; page text, structure and screenshots are website content. Certify all three declarations: Collabute does not sell or transfer user data except to provide the requested service, does not use it for unrelated purposes, and does not use it for creditworthiness or lending.
 
 ### Privacy policy URL
 
