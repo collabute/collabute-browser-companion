@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Flow in Chrome by Collabute",
   "version": "0.4.0",
-  "description": "Let Flow, your Collabute assistant, work on the sites you're signed in to, in background tabs, handing you anything only you should do.",
+  "description": "Let Flow, your Collabute assistant, work on sites you're signed in to, in background tabs, handing you what only you should do.",
   "homepage_url": "https://collabute.ai",
   "icons": {
     "16": "icons/icon-16.png",

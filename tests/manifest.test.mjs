@@ -21,6 +21,8 @@ test("manifest asks only for what Flow in Chrome needs", async () => {
     "128": "icons/icon-128.png",
   })
   assert.deepEqual(manifest.action.default_icon, manifest.icons)
+  // The Chrome Web Store rejects a package whose description is longer.
+  assert.ok(manifest.description.length <= 132)
 })
 
 test("pairing deep links expose only the pairing page to approved Collabute origins", async () => {
