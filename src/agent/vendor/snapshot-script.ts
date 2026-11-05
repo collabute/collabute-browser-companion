@@ -30,6 +30,7 @@ export type PageOp =
   | "armClick"
   | "clickSeen"
   | "signInProbe"
+  | "gmailDraft"
   | "location";
 
 export function collabutePageScript(op: PageOp, arg: any): any {
@@ -882,6 +883,126 @@ export function collabutePageScript(op: PageOp, arg: any): any {
     else el.value = value;
   };
 
+  // ── Gmail draft: the compose window around an element (its Send) ──────────
+  // Every Gmail hook is here, so a Gmail change is a one-place fix. They're
+  // attributes, not English labels, so they hold in every locale:
+  //   compose     the nearest ancestor of the element holding exactly one
+  //               subject and one body (other open drafts are never inside it)
+  //   subject     input[name=subjectbox]
+  //   body        [g_editable="true"], read as plain text (innerText)
+  //   recipients  [name=to|cc|bcc]: a hidden input per recipient ("Name <addr>"),
+  //               the field's typing box, or its wrapper
+  //   chips       [email] / [data-hovercard-id] hold the address, name / data-name the name
+  // Anything unsure is null (the user gets the plain confirmation): no compose,
+  // no real address, a chip without one, chips and hidden inputs that disagree,
+  // or text still typed in any box but the subject and body (an unconfirmed
+  // recipient may or may not be sent).
+  const GMAIL = {
+    subject: "input[name=subjectbox]",
+    body: '[g_editable="true"]',
+    fields: ["to", "cc", "bcc"],
+    otherFields: "[name=from]",
+    chip: "[email], [data-hovercard-id]",
+    chipAddress: ["email", "data-hovercard-id"],
+    chipName: ["name", "data-name"],
+  };
+  const TYPABLE =
+    "input:not([type]), input[type=''], input[type=text], input[type=email], input[type=search], input[type=url], input[type=tel], " +
+    "textarea, [contenteditable=''], [contenteditable='true'], [contenteditable='plaintext-only']";
+  const isAddress = (value: string): boolean => /^[^\s@<>",;:]+@[^\s@<>",;:]+\.[^\s@<>",;:]+$/.test(value);
+  const recipientText = (address: string, name: string): string =>
+    name && name.toLowerCase() !== address.toLowerCase() ? `${name} <${address}>` : address;
+  // "Name <addr>", "\"Name\" <addr>" or "addr"; anything else (two addresses) is null.
+  const parseRecipient = (value: string): { address: string; name: string } | null => {
+    const text = norm(value);
+    const angled = /^(.*?)\s*<([^<>]+)>$/.exec(text);
+    const address = angled ? angled[2].trim() : text;
+    if (!isAddress(address)) return null;
+    const name = angled ? angled[1].trim().replace(/^"(.*)"$/, "$1").trim() : "";
+    return { address, name };
+  };
+  const composeAround = (el: Element): Element | null => {
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      const subjects = node.querySelectorAll(GMAIL.subject).length;
+      const bodies = node.querySelectorAll(GMAIL.body).length;
+      if (subjects > 1 || bodies > 1) return null;
+      if (subjects === 1 && bodies === 1) return node;
+    }
+    return null;
+  };
+  // A typing box's row: its highest ancestor below the compose holding no
+  // other field, the subject or the body.
+  const fieldRow = (box: Element, field: string, compose: Element): Element => {
+    const others = [
+      ...GMAIL.fields.filter((f) => f !== field).map((f) => `[name="${f}"]`),
+      GMAIL.otherFields,
+      GMAIL.subject,
+      GMAIL.body,
+    ].join(", ");
+    let row = box;
+    while (row.parentElement && row.parentElement !== compose && !row.parentElement.querySelector(others)) {
+      row = row.parentElement;
+    }
+    return row;
+  };
+  const fieldRecipients = (compose: Element, field: string): string[] | null => {
+    const named = Array.from(compose.querySelectorAll(`[name="${field}"]`));
+    const isHidden = (n: Element) => n.tagName === "INPUT" && (n as HTMLInputElement).type === "hidden";
+    const fromHidden = new Map<string, { address: string; name: string }>();
+    for (const input of named.filter(isHidden)) {
+      const parsed = parseRecipient((input as HTMLInputElement).value);
+      if (!parsed) return null;
+      fromHidden.set(parsed.address.toLowerCase(), parsed);
+    }
+    const rows = new Set<Element>();
+    for (const n of named) {
+      if (isHidden(n)) continue;
+      rows.add(n.tagName === "INPUT" || n.tagName === "TEXTAREA" ? fieldRow(n, field, compose) : n);
+    }
+    const fromChips = new Map<string, { address: string; name: string }>();
+    for (const row of rows) {
+      const chips = [...(row.matches(GMAIL.chip) ? [row] : []), ...Array.from(row.querySelectorAll(GMAIL.chip))];
+      for (const chip of chips) {
+        const raw = GMAIL.chipAddress.map((a) => norm(chip.getAttribute(a))).find(Boolean) || "";
+        if (!isAddress(raw)) return null;
+        const key = raw.toLowerCase();
+        const name = GMAIL.chipName.map((a) => norm(chip.getAttribute(a))).find(Boolean) || "";
+        const known = fromChips.get(key);
+        if (!known || (!known.name && name)) fromChips.set(key, { address: raw, name });
+      }
+    }
+    // Both present: they must name the same people.
+    if (fromHidden.size && fromChips.size) {
+      if (fromHidden.size !== fromChips.size) return null;
+      for (const key of fromHidden.keys()) if (!fromChips.has(key)) return null;
+    }
+    const source = fromHidden.size ? fromHidden : fromChips;
+    return Array.from(source.entries()).map(([key, r]) =>
+      recipientText(r.address, r.name || fromChips.get(key)?.name || ""),
+    );
+  };
+  const plainText = (el: Element): string => {
+    const html = el as HTMLElement;
+    const text = typeof html.innerText === "string" ? html.innerText : el.textContent || "";
+    return text.replace(/\u00a0/g, " ").replace(/\r\n?/g, "\n").replace(/\s+$/, "");
+  };
+  const gmailDraft = (el: Element) => {
+    const compose = composeAround(el);
+    if (!compose) return null;
+    const subject = compose.querySelector(GMAIL.subject) as HTMLInputElement | null;
+    const body = compose.querySelector(GMAIL.body);
+    if (!subject || !body) return null;
+    for (const box of Array.from(compose.querySelectorAll(TYPABLE))) {
+      if (box === subject || box === body || body.contains(box) || box.contains(body)) continue;
+      const typed =
+        box.tagName === "INPUT" || box.tagName === "TEXTAREA" ? (box as HTMLInputElement).value : box.textContent;
+      if (norm(typed)) return null;
+    }
+    const [to, cc, bcc] = GMAIL.fields.map((field) => fieldRecipients(compose, field));
+    if (!to || !cc || !bcc || to.length + cc.length + bcc.length === 0) return null;
+    return { site: "gmail" as const, to, cc, bcc, subject: subject.value, body: plainText(body) };
+  };
+
   collectDocs(document, 0);
   initRefs();
 
@@ -1101,6 +1222,11 @@ export function collabutePageScript(op: PageOp, arg: any): any {
         if (norm(rootText(doc)).toLowerCase().includes(wanted)) return { found: true };
       }
       return { found: false };
+    }
+    case "gmailDraft": {
+      // The Gmail draft whose compose holds arg.ref (its Send), or null.
+      const el = findRef(String(arg?.ref ?? ""));
+      return el ? gmailDraft(el) : null;
     }
     case "markFilled": {
       const refs: string[] = Array.isArray(arg?.refs) ? arg.refs : [];

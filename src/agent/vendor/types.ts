@@ -46,4 +46,21 @@ export interface BrowserWaitForUserResult {
   title: string
 }
 
+// The email a paused Send would send, read from the compose around that
+// button (Flow in Chrome, mail.google.com only). It rides on browserClick's
+// needsApproval result as `draft`; an approved click may carry
+// approvedDraftHash, and the click is refused unless the draft still hashes
+// the same. Recipients are "Name <addr@x.co>" or "addr@x.co".
+export interface BrowserDraft {
+  site: "gmail"
+  to: string[]
+  cc: string[]
+  bcc: string[]
+  subject: string
+  // Plain text, the whole body, never truncated.
+  body: string
+  // Lowercase hex SHA-256 of JSON.stringify([to, cc, bcc, subject, body]).
+  hash: string
+}
+
 export type FillFieldKind = "text" | "textarea" | "select" | "radio" | "checkbox" | "other"

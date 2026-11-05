@@ -23,6 +23,7 @@ import {
   userActiveTab,
 } from "./tabs"
 import { deepText, screenshot, SCREENSHOT_BELOW_TEXT } from "./deep-read"
+import { readDraft } from "./draft"
 import { ClientToolError, toClientToolError } from "./vendor/errors"
 import { isPrivateNetworkUrl, normalizeAddress } from "./vendor/navigation-policy"
 import { looksLikeSignIn } from "./vendor/sign-in"
@@ -326,7 +327,10 @@ export class ChromeExecutor {
    * Clicks an element in a Flow tab. A click that sends, submits or buys
    * isn't refused: it comes back as needsApproval, the server asks the user
    * (notch, voice or chat), and only their OK sends it back with
-   * approvedLabel, which must still match the element.
+   * approvedLabel, which must still match the element. On Gmail the pause
+   * carries the email itself (draft), read around this Send; an OK given for
+   * that email carries approvedDraftHash, and Send is pressed only if the
+   * compose still holds exactly that email.
    */
   private async click(args: Record<string, unknown>, deadline: number) {
     const agentRef = stringArg(args, "ref")
@@ -346,9 +350,11 @@ export class ChromeExecutor {
     }
     const analyzed = analyzeElement(element)
     const label = analyzed.label || agentRef
-    if (analyzed.submitLike && stringArg(args, "approvedLabel") !== label) {
-      return { needsApproval: true, tabId: tabKey(tabId), ref: agentRef, label, url: before }
+    const needsApproval = async () => {
+      const draft = await readDraft(tabId, ref, frameId, before)
+      return { needsApproval: true, tabId: tabKey(tabId), ref: agentRef, label, url: before, ...(draft ? { draft } : {}) }
     }
+    if (analyzed.submitLike && stringArg(args, "approvedLabel") !== label) return needsApproval()
     if (element.kind === "link" && element.href) {
       const target = new URL(element.href, before).toString()
       if (isPrivateNetworkUrl(target)) {
@@ -356,6 +362,13 @@ export class ChromeExecutor {
       }
     }
     await trackActivity(tabId, frameId)
+    // Approved for one email: re-read it just before pressing. Unreadable or
+    // changed, it goes back to the user as a new pause ("the page changed").
+    const approvedDraftHash = stringArg(args, "approvedDraftHash")
+    if (approvedDraftHash) {
+      const pause = await needsApproval()
+      if (pause.draft?.hash !== approvedDraftHash) return pause
+    }
     const { ok } = await runPageOp<{ ok: boolean }>(tabId, "domClick", { ref }, frameId)
     if (!ok) throw new ClientToolError("REF_NOT_FOUND", `Element ${agentRef} is not on the page. Take a new snapshot.`)
     await waitForSettle(tabId, Math.max(0, Math.min(15_000, deadline - Date.now() - 1_000)), frameId)
