@@ -192,6 +192,9 @@ const SAFE_NAVIGATION_TEXT =
  * phrase ("Next", "Continue", "Save draft").
  */
 export function isSubmitLike(el: RawElement, label: string): boolean {
+  // Gmail's Send, Send & Archive and Schedule send need the user in every
+  // language: the page script marks them, whatever their label says.
+  if (el.gmailSend) return true;
   if (el.kind !== "button" && el.kind !== "link") return false;
   const texts = [label, el.labels.text, el.labels.ariaLabel, el.labels.labelledBy, el.labels.title]
     .map(clean)
