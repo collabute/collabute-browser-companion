@@ -23,7 +23,7 @@ import {
   userActiveTab,
 } from "./tabs"
 import { deepText, screenshot, SCREENSHOT_BELOW_TEXT } from "./deep-read"
-import { readDraft } from "./draft"
+import { pressIfDraft, readDraft, type DraftOutcome } from "./draft"
 import { ClientToolError, toClientToolError } from "./vendor/errors"
 import { isPrivateNetworkUrl, normalizeAddress } from "./vendor/navigation-policy"
 import { looksLikeSignIn } from "./vendor/sign-in"
@@ -328,9 +328,11 @@ export class ChromeExecutor {
    * isn't refused: it comes back as needsApproval, the server asks the user
    * (notch, voice or chat), and only their OK sends it back with
    * approvedLabel, which must still match the element. On Gmail the pause
-   * carries the email itself (draft), read around this Send; an OK given for
-   * that email carries approvedDraftHash, and Send is pressed only if the
-   * compose still holds exactly that email.
+   * carries the email itself (draft), read only when this is its compose's
+   * real Send, or a content-free reason it couldn't be (draftSkipped). An OK
+   * for that email carries approvedDraftHash, and Send is pressed only if the
+   * compose still holds exactly that email. An OK without the hash, while a
+   * draft is readable, pauses again instead: no approval skips the check.
    */
   private async click(args: Record<string, unknown>, deadline: number) {
     const agentRef = stringArg(args, "ref")
@@ -350,11 +352,18 @@ export class ChromeExecutor {
     }
     const analyzed = analyzeElement(element)
     const label = analyzed.label || agentRef
-    const needsApproval = async () => {
-      const draft = await readDraft(tabId, ref, frameId, before)
-      return { needsApproval: true, tabId: tabKey(tabId), ref: agentRef, label, url: before, ...(draft ? { draft } : {}) }
+    const pause = (read: DraftOutcome | null) => ({
+      needsApproval: true,
+      tabId: tabKey(tabId),
+      ref: agentRef,
+      label,
+      url: before,
+      ...(read && "draft" in read ? { draft: read.draft } : {}),
+      ...(read && "skipped" in read ? { draftSkipped: read.skipped } : {}),
+    })
+    if (analyzed.submitLike && stringArg(args, "approvedLabel") !== label) {
+      return pause(await readDraft(tabId, ref, frameId, before))
     }
-    if (analyzed.submitLike && stringArg(args, "approvedLabel") !== label) return needsApproval()
     if (element.kind === "link" && element.href) {
       const target = new URL(element.href, before).toString()
       if (isPrivateNetworkUrl(target)) {
@@ -362,15 +371,28 @@ export class ChromeExecutor {
       }
     }
     await trackActivity(tabId, frameId)
-    // Approved for one email: re-read it just before pressing. Unreadable or
-    // changed, it goes back to the user as a new pause ("the page changed").
+    // An approved Send with a readable draft is pressed only for the email the
+    // user saw: approvedDraftHash must match a fresh read, and the page then
+    // compares that read and presses in one step. A missing hash, a changed or
+    // unreadable draft, or a refused press goes back to the user as a new
+    // pause ("the page changed"). Without a readable draft and without a hash,
+    // the plain confirmation was all the user saw, and the click goes as before.
     const approvedDraftHash = stringArg(args, "approvedDraftHash")
-    if (approvedDraftHash) {
-      const pause = await needsApproval()
-      if (pause.draft?.hash !== approvedDraftHash) return pause
+    let pressed = false
+    if (analyzed.submitLike || approvedDraftHash) {
+      const read = await readDraft(tabId, ref, frameId, before)
+      const draft = read && "draft" in read ? read.draft : null
+      if (draft || approvedDraftHash) {
+        if (!draft || draft.hash !== approvedDraftHash) return pause(read)
+        const press = await pressIfDraft(tabId, ref, frameId, draft)
+        if (!press.pressed) return pause(await readDraft(tabId, ref, frameId, before))
+        pressed = true
+      }
     }
-    const { ok } = await runPageOp<{ ok: boolean }>(tabId, "domClick", { ref }, frameId)
-    if (!ok) throw new ClientToolError("REF_NOT_FOUND", `Element ${agentRef} is not on the page. Take a new snapshot.`)
+    if (!pressed) {
+      const { ok } = await runPageOp<{ ok: boolean }>(tabId, "domClick", { ref }, frameId)
+      if (!ok) throw new ClientToolError("REF_NOT_FOUND", `Element ${agentRef} is not on the page. Take a new snapshot.`)
+    }
     await waitForSettle(tabId, Math.max(0, Math.min(15_000, deadline - Date.now() - 1_000)), frameId)
     const tab = await chrome.tabs.get(tabId)
     // The page as it is now comes with the result, so Flow needn't ask for it.
