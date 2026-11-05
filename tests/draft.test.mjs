@@ -222,3 +222,52 @@ test("a draft that can't be re-read isn't sent", async () => {
     assert.equal(page.ops.includes("pressIfDraft"), false)
   }
 })
+
+// Gmail's Send is found by Gmail's hooks in the page (gmailSend, see the
+// vendored page script's GMAIL block), not by its label, which is localized.
+const localized = (ref, label, gmailSend) => ({
+  ref,
+  kind: "button",
+  tag: "div",
+  labels: { text: label, ariaLabel: label },
+  visible: true,
+  readOnly: false,
+  ...(gmailSend ? { gmailSend: true } : {}),
+})
+
+for (const [language, label] of [["German", "Senden"], ["Persian", "ارسال"], ["Japanese", "送信"]]) {
+  test(`a ${language} Gmail Send ("${label}") pauses for approval with the draft, then presses only it`, async () => {
+    const element = localized("e41", label, true)
+    const paused = await click({}, { element })
+    assert.deepEqual(paused, { ...PAUSE, label, draft: { ...DRAFT, hash: sha256(DRAFT) } })
+    assert.deepEqual(page.ops, ["describe", "gmailDraft"])
+    // An approval without the hash pauses again; with it, the draft is pressed.
+    assert.equal((await click({ approvedLabel: label }, { element })).needsApproval, true)
+    assert.equal(page.ops.includes("domClick"), false)
+    const sent = await click({ approvedLabel: label, approvedDraftHash: sha256(DRAFT) }, { element })
+    assert.equal(sent.needsApproval, undefined)
+    assert.deepEqual(page.ops, ["describe", "gmailDraft", "pressIfDraft"])
+    assert.deepEqual(page.pressed, ["e41"])
+  })
+}
+
+test("a localized Send & Archive pauses with the plain confirmation", async () => {
+  const element = localized("e411", "Senden und archivieren", true)
+  const result = await click({}, { element, draft: { skipped: "not-send" } })
+  assert.deepEqual(result, { ...PAUSE, ref: "e411", label: "Senden und archivieren", draftSkipped: "not-send" })
+  assert.equal(page.ops.includes("domClick"), false)
+})
+
+test("a localized Gmail button that isn't a send control clicks as before", async () => {
+  const result = await click({}, { element: localized("e3", "Löschen", false) })
+  assert.equal(result.needsApproval, undefined)
+  assert.deepEqual(page.ops.slice(0, 2), ["describe", "domClick"])
+})
+
+test("the same markup off Gmail isn't flagged, and clicks as before", async () => {
+  // Off mail.google.com the page script never sets gmailSend.
+  const result = await click({}, { url: "https://example.com/mail", element: localized("e41", "Senden", false) })
+  assert.equal(result.needsApproval, undefined)
+  assert.equal(page.ops.includes("gmailDraft"), false)
+  assert.deepEqual(page.ops.slice(0, 2), ["describe", "domClick"])
+})

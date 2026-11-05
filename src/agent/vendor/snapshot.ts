@@ -53,6 +53,10 @@ export interface RawElement {
   buttonType?: string;
   // The form's implicit default (first) submit button.
   isFormDefault?: boolean;
+  // Gmail's Send, Send & Archive or Schedule send, found by Gmail's own hooks
+  // whatever the label's language (page script, sendControl). Flow in Chrome
+  // asks for approval on it.
+  gmailSend?: boolean;
 }
 
 export interface RawSnapshot {

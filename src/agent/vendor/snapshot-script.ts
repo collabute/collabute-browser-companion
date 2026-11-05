@@ -543,6 +543,7 @@ export function collabutePageScript(op: PageOp, arg: any): any {
         out.buttonType = buttonType(el);
         out.isFormDefault = out.buttonType === "submit" && isFormDefault(el);
       }
+      if (sendControl(el)) out.gmailSend = true;
       return out;
     }
 
@@ -914,8 +915,17 @@ export function collabutePageScript(op: PageOp, arg: any): any {
   // renames them, what they guard goes unnoticed:
   //   attachment  [name=attach], .dL (and any img in the body)
   //   trimmed     .ajR, the "show trimmed content" toggle of a quoted reply
+  //   schedule    [role=menuitem][selector=scheduledSend], the menu's
+  //               "Schedule send" (see sendControl below)
   // Anything unsure is no draft, and the user gets the plain confirmation.
   // The reason (DraftSkipReason) names a check, never an address or any text.
+  //
+  // Send controls (sendControl): send, Send & Archive ([role=button].Uo) and
+  // the schedule menu item are submit-like whatever their label says, since
+  // the label is localized ("Senden", "ارسال", "送信") and SUBMIT_TEXT only
+  // knows English. describe() reports them as gmailSend; Flow in Chrome's
+  // click asks for approval on it. A missed hook here means a click without
+  // approval, so these are matched loosely (anywhere on the page).
   const GMAIL = {
     composeRoot: "[role=dialog], div[role=region]",
     send: ".IZ .Up div > div[role=button]:not(.Uo):not([aria-haspopup=true])",
@@ -933,7 +943,13 @@ export function collabutePageScript(op: PageOp, arg: any): any {
     cover: ".aoD.hl",
     attachment: "[name=attach], .dL",
     trimmed: ".ajR",
+    sendAndArchive: "[role=button].Uo",
+    scheduleSend: "[role=menuitem][selector=scheduledSend]",
   };
+  const isGmail = (): boolean => location.protocol === "https:" && location.hostname === "mail.google.com";
+  // One of Gmail's own send controls (see above), on Gmail only.
+  const sendControl = (el: Element): boolean =>
+    isGmail() && el.matches([GMAIL.send, GMAIL.sendAndArchive, GMAIL.scheduleSend].join(", "));
   type DraftSkip = BrowserDraftSkipReason;
   type DraftRead = { site: "gmail"; from: string; to: string[]; cc: string[]; bcc: string[]; subject: string; body: string };
   class Skip {
@@ -1003,6 +1019,14 @@ export function collabutePageScript(op: PageOp, arg: any): any {
     );
     if (rows.length + oldRows.length > 1) throw new Skip("recipient-row");
     if (rows.length === 1) {
+      // As for the older UI: a row that wraps another field's row, the
+      // subject or the body isn't one field's row.
+      const others = [
+        ...GMAIL.fields.filter((f) => f !== field).map((f) => GMAIL.row(f)),
+        GMAIL.subject,
+        GMAIL.body,
+      ].join(", ");
+      if (rows[0].querySelector(others) || rows[0].contains(body)) throw new Skip("recipient-row");
       const listboxes = Array.from(rows[0].querySelectorAll(GMAIL.listbox));
       if (listboxes.length > 1) throw new Skip("recipient-row");
       if (!listboxes.length) {
@@ -1088,7 +1112,7 @@ export function collabutePageScript(op: PageOp, arg: any): any {
     return text.replace(/\u00a0/g, " ").replace(/\r\n?/g, "\n").replace(/\s+$/, "");
   };
   const readGmailDraft = (el: Element | null): DraftRead => {
-    if (location.protocol !== "https:" || location.hostname !== "mail.google.com") throw new Skip("not-gmail");
+    if (!isGmail()) throw new Skip("not-gmail");
     if (!el) throw new Skip("no-element");
     if (!el.matches(GMAIL.send)) throw new Skip("not-send");
     const root = composeRoot(el);

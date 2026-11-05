@@ -352,6 +352,9 @@ export class ChromeExecutor {
     }
     const analyzed = analyzeElement(element)
     const label = analyzed.label || agentRef
+    // Gmail's Send, Send & Archive and Schedule send, found by Gmail's hooks
+    // (gmailSend), need approval whatever language their label is in.
+    const submitLike = analyzed.submitLike || element.gmailSend === true
     const pause = (read: DraftOutcome | null) => ({
       needsApproval: true,
       tabId: tabKey(tabId),
@@ -361,7 +364,7 @@ export class ChromeExecutor {
       ...(read && "draft" in read ? { draft: read.draft } : {}),
       ...(read && "skipped" in read ? { draftSkipped: read.skipped } : {}),
     })
-    if (analyzed.submitLike && stringArg(args, "approvedLabel") !== label) {
+    if (submitLike && stringArg(args, "approvedLabel") !== label) {
       return pause(await readDraft(tabId, ref, frameId, before))
     }
     if (element.kind === "link" && element.href) {
@@ -379,7 +382,7 @@ export class ChromeExecutor {
     // the plain confirmation was all the user saw, and the click goes as before.
     const approvedDraftHash = stringArg(args, "approvedDraftHash")
     let pressed = false
-    if (analyzed.submitLike || approvedDraftHash) {
+    if (submitLike || approvedDraftHash) {
       const read = await readDraft(tabId, ref, frameId, before)
       const draft = read && "draft" in read ? read.draft : null
       if (draft || approvedDraftHash) {
