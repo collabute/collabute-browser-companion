@@ -39,8 +39,8 @@ Include a current screenshot and the 128 px icon.
 
 ## Rollout order for this release
 
-1. **meeting-service** forwards `approvedDraftHash` on every Chrome approval and shows the draft. Already live.
-2. **Collabute desktop 2027.16.0**, which shows the email for approval (the Letter). Already published. The desktop's version is set at release from the update feed, so its `package.json` doesn't show 2027.16.0; check the published version in the update feed instead. The Letter for a draft with an empty subject or with Cc recipients only, and the Letter's localized text, need the next desktop release.
+1. **meeting-service** with the shown-Letter rule (collabute-meeting-service #201). It forwards `approvedDraftHash` only when a voice turn built a Letter for that action and the desktop says it was on screen for the yes (`letterShown`). Every other approval of a Gmail draft (text chat, a refused Letter, an older desktop) tells the user to press Send in Gmail themselves.
+2. **The Collabute desktop release after 2027.16.0**, which sends `letterShown` (collabute-desktop #254). On 2027.16.0 the Letter appears but every yes is refused with "press Send yourself". The desktop's version is set at release from the update feed, so its `package.json` doesn't show it; check the published version in the update feed instead. This release also brings the Letter for drafts with an empty subject or Cc/Bcc recipients only, and its localized text.
 3. **This extension**: submit the package and wait for review. Don't announce anything before the item is approved.
 
 Older extension versions (0.5.4 and earlier) don't flag a non-English Gmail Send as needing approval. Chrome updates installed copies within a few hours of approval. After approval, check in the dashboard that the new version is live.
