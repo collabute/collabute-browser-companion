@@ -1,62 +1,70 @@
-# Chrome Web Store release
+# Chrome Web Store release: Flow in Chrome
 
-This extension is the customer distribution channel for Collabute Browser Companion. GitHub releases are development artifacts and must not be presented as the customer install path.
+This extension is **Flow in Chrome by Collabute**. It lets Flow, the assistant in the Collabute desktop app, work in the user's own Chrome: it opens background tabs grouped under "Flow", reads pages, fills fields, clicks, and hands sign-ins and final steps to the user. Customers install it only from the Chrome Web Store, never from a GitHub release.
 
-## Build the upload
+The listing is already published (last published version 0.5.4). A release uploads a new package to the same item, with a version above the published one.
+
+## Build, test and package
 
 ```bash
-pnpm run typecheck
-pnpm test
-pnpm run package:store
+pnpm install --frozen-lockfile   # add --ignore-scripts if pnpm refuses esbuild's build script
+pnpm typecheck
+pnpm test                        # node --test; the Gmail page tests run the page script in happy-dom
+pnpm build                       # production gateway (https://api.collabute.ai) into dist/
+pnpm run package:store           # builds again and writes release/collabute-browser-companion-<version>.zip
 ```
 
-Upload the generated ZIP in `release/` to the Chrome Web Store Developer Dashboard.
+Before you upload:
 
-## Listing and privacy information
+- `dist/manifest.json` `version` equals `package.json` `version` (the build copies it), and that version is above the published one.
+- The package was built for production: `pnpm build` or `pnpm run package:store` with no `COLLABUTE_GATEWAY_ORIGIN` set. Never upload a `build:dev` package.
+- The permissions haven't changed: `storage`, `alarms`, `tabs`, `tabGroups`, `scripting`, host permission `https://api.collabute.ai/*`, and optional `<all_urls>` (`tests/manifest.test.mjs` checks this). If they change, update the privacy answers in `store-listing.md` before you submit.
 
-Use [`store-listing.md`](./store-listing.md) for the listing copy. The listing must:
+Upload the ZIP from `release/` in the Chrome Web Store Developer Dashboard. The publisher is the Collabute-owned developer account, with two-step verification on.
 
-- state that the extension only works on Google Meet;
-- disclose that it sends the Google Meet URL and a join event to Collabute after the user connects it;
-- disclose that it sends displayed participant names, participant count, and timestamped active-speaker changes for transcript labeling;
-- state that it does not read captions, participant email addresses, meeting audio, video, chat, or unrelated page contents;
-- state that Google Meet participant IDs remain transient inside the page and are never stored or transmitted;
-- use the live Collabute privacy-policy URL and matching Chrome Web Store privacy disclosures;
-- include a current screenshot and the generated 128px icon.
+## Listing and privacy
 
-The Chrome Web Store publisher must be a Collabute-owned developer account with two-step verification enabled. Submit the initial release for review; do not make a public dashboard claim before the item is approved.
+Copy the listing text and the Privacy practices answers from [`store-listing.md`](./store-listing.md). They must match what this version does:
 
-## Production rollout order
+- Flow works only in tabs it opened. It can read the user's current tab but doesn't act on it.
+- Page data (URL, title, visible text and structure, and a screenshot when a page has no readable text) goes to Collabute only during a task the user asked for.
+- Flow presses send, submit, buy or delete controls only after the user's OK in Collabute (notch, voice or chat). A Gmail send is pressed only if the draft still matches the one the user was shown.
+- When Flow is about to send a Gmail email, the extension reads the draft (from, to, cc, bcc, subject and body, with link targets) and sends it to Collabute to show the user. That's why **Personal communications** is declared.
+- Gmail's Schedule send, and any Gmail email the extension can't read in full (attachment, hidden or trimmed content, unconfirmed recipients, over the size limits, and so on), are handed to the user to press. Flow never presses them.
+- Passwords, payment and ID fields are refused in code.
+- No remote code. The device credential is stored locally and can be revoked.
+- The privacy policy URL is `https://collabute.ai/privacy-policy`.
 
-Version `0.4.0` introduces the durable observation-session contract required
-for desktop participant labeling. Deploy the compatible gateway and meeting
-service first, then submit the `0.4.0` package. The gateway intentionally marks
-older installations as requiring an update instead of accepting a partial
-payload.
+Include a current screenshot and the 128 px icon.
 
-Verify a clean-profile installation before enabling the matching backend
-disclosure and speaker-observation endpoints in production. The disclosure
-intentionally requires existing installations to reconnect before participant
-names can be accepted.
+## Rollout order for this release
 
-## Activate the dashboard after approval
+1. **meeting-service** forwards `approvedDraftHash` on every Chrome approval and shows the draft. Already live.
+2. **Collabute desktop 2027.16.0**, which shows the email for approval. Already released.
+3. **This extension**: submit the package and wait for review. Don't announce anything before the item is approved.
 
-Once the Store gives the item a stable ID, set both values in each gateway environment:
+Older extension versions (0.5.4 and earlier) don't flag a non-English Gmail Send as needing approval. Chrome updates installed copies within a few hours of approval. After approval, check in the dashboard that the new version is live.
 
-```text
-BROWSER_COMPANION_INSTALL_URL=https://chromewebstore.google.com/detail/<store-slug>/<extension-id>
-BROWSER_COMPANION_EXTENSION_ID=<extension-id>
-```
+What this release changes on the server's side, with no server change needed:
 
-The ID enables the post-install `chrome-extension://…/pair.html` deep link, which completes pairing without requiring a user to paste a code. The Store URL is the only install destination displayed in the dashboard.
+- A Gmail Send with a readable draft pauses with `draft` (and its hash), as before.
+- A Gmail Send whose draft can't be read no longer pauses for a plain confirmation. The click fails with `SUBMIT_REQUIRES_USER`, and the message carries the content-free reason code as `(reason: <code>)`, for example `(reason: attachment)`, `(reason: too-large)` or `(reason: schedule-send)`. The server's existing hint tells Flow to hand it to the user. The server can parse the code if it wants to say why.
 
-## Release check
+## Manual check in real Gmail
 
-1. Install from the Store listing in a clean Chrome profile.
-2. Sign in to Collabute and choose **Add notetaker**.
-3. Select **Install from Chrome Web Store**, install the extension, then select **Finish connection**.
-4. Confirm the companion reports as connected and that joining a Google Meet creates the intended capture request.
-5. Speak from two distinct remote accounts and confirm live and saved transcript segments receive the correct displayed names.
-6. Disable the network briefly, speak again, restore the network, and confirm the session-only queue retries without duplicate transcript labels.
-7. Confirm disconnect revokes the device credential and stops further capture and speaker-observation requests.
-8. Confirm the popup environment badge matches the paired gateway, and that a DEV extension is never used for the production verification.
+Use a clean Chrome profile with the store build (or the uploaded package loaded unpacked), paired to production, on a test Google account. Flow in Chrome shouldn't log any email content. The DevTools console of the service worker shows `[Flow] Gmail draft not shown: <reason>` when a draft can't be read.
+
+1. **New email:** ask Flow to write and send an email. The approval shows from, to, cc, subject and body as typed. Approve it, and it's sent once.
+2. **Reply:** reply in a thread (inline reply). The approval shows the reply's recipients and body. Approve it, and it's sent in the thread.
+3. **Changed after approval:** while the approval is showing, edit the body in Gmail, then approve. Nothing is sent, and Flow asks again with the new text.
+4. **Link:** a body with a link whose text differs from its target shows `text <https://target>`.
+5. **Attachment:** attach a file. Flow doesn't ask "Send?". It tells the user to press Send themselves, and the console shows `attachment`.
+6. **Bcc:** add a Bcc recipient. The approval lists them under Bcc. If it can't (console `recipient-row`), Flow hands the press to the user and doesn't confirm.
+7. **Another alias:** with several From addresses, pick a non-default one. The approval shows that From.
+8. **Localized UI:** switch Gmail to German, and to one right-to-left language (Persian or Arabic). Send still pauses with the draft, and nothing is sent without approval.
+9. **Send & Archive** (Settings → "Send & Archive" button on, in a reply): Flow's click on it pauses with the draft and sends only that draft.
+10. **Schedule send:** ask Flow to schedule an email. It never presses the arrow beside Send, "Schedule send", or a preset such as "Tomorrow morning" or "Pick date & time". It hands them to the user.
+11. **Other sites:** a submit on a non-Gmail site still pauses for the plain confirmation, and it's pressed after the OK.
+12. **Disconnect:** disconnecting in Collabute revokes the device credential. Flow can't act afterwards.
+
+Record the console reason codes you saw. They show which Gmail checks hold on the real UI.

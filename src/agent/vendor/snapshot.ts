@@ -57,6 +57,10 @@ export interface RawElement {
   // whatever the label's language (page script, sendControl). Flow in Chrome
   // asks for approval on it.
   gmailSend?: boolean;
+  // [store review] Gmail's Schedule send in any form (the arrow beside Send,
+  // its menu item, the schedule dialog's choices), also gmailSend. Flow in
+  // Chrome never presses it: it hands it to the user.
+  gmailSchedule?: boolean;
 }
 
 export interface RawSnapshot {
@@ -194,7 +198,7 @@ const SAFE_NAVIGATION_TEXT =
 export function isSubmitLike(el: RawElement, label: string): boolean {
   // Gmail's Send, Send & Archive and Schedule send need the user in every
   // language: the page script marks them, whatever their label says.
-  if (el.gmailSend) return true;
+  if (el.gmailSend || el.gmailSchedule) return true;
   if (el.kind !== "button" && el.kind !== "link") return false;
   const texts = [label, el.labels.text, el.labels.ariaLabel, el.labels.labelledBy, el.labels.title]
     .map(clean)

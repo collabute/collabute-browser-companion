@@ -23,12 +23,13 @@ import {
   userActiveTab,
 } from "./tabs"
 import { deepText, screenshot, SCREENSHOT_BELOW_TEXT } from "./deep-read"
-import { pressIfDraft, readDraft, type DraftOutcome } from "./draft"
+import { isGmailUrl, pressIfDraft, readDraft, type DraftOutcome } from "./draft"
 import { ClientToolError, toClientToolError } from "./vendor/errors"
 import { isPrivateNetworkUrl, normalizeAddress } from "./vendor/navigation-policy"
 import { looksLikeSignIn } from "./vendor/sign-in"
 import { analyzeElement, formatSnapshot, isFillable, type RawElement } from "./vendor/snapshot"
 import type {
+  BrowserDraftSkipReason,
   BrowserWaitForUserResult,
   ClientToolCall,
   ClientToolResult,
@@ -54,6 +55,37 @@ const RENDERED_TEXT = 200
 const RENDER_WAIT_MS = 3_000
 const RENDER_WAIT_SHOWN_MS = 4_500
 const RENDER_POLL_MS = 150
+/** No press starts this close to the deadline: a press after a TIMEOUT reply would be a send nobody saw. */
+const PRESS_MARGIN_MS = 500
+/** English "Send", so Gmail's Send still counts as one if its hooks change. */
+const SEND_WORD = /\bsend\b/i
+
+/** Why Flow hands a Gmail send control to the user: a draft check, or Schedule send. */
+type HandOffReason = BrowserDraftSkipReason | "schedule-send"
+
+/**
+ * The user presses it, not Flow: SUBMIT_REQUIRES_USER, whose hint tells the
+ * model to hand it over (browserWaitForUser shows them the tab). The server
+ * keeps only an error's code and message, so the content-free reason code
+ * rides in the message as "(reason: <code>)".
+ */
+function userPresses(reason: HandOffReason): ClientToolError {
+  const what =
+    reason === "schedule-send"
+      ? "Flow never presses Gmail's Schedule send"
+      : "Flow doesn't press this Gmail send button: the email couldn't be read to show the user first"
+  return new ClientToolError(
+    "SUBMIT_REQUIRES_USER",
+    `${what} (reason: ${reason}). Ask the user to press it themselves in Gmail; browserWaitForUser shows them the tab.`,
+  )
+}
+
+/** Throws instead of pressing once the call is (nearly) out of time. */
+function beforePress(deadline: number): void {
+  if (Date.now() >= deadline - PRESS_MARGIN_MS) {
+    throw new ClientToolError("TIMEOUT", "Out of time before the click; nothing was pressed.")
+  }
+}
 
 interface UserStep {
   tabId: number
@@ -327,12 +359,15 @@ export class ChromeExecutor {
    * Clicks an element in a Flow tab. A click that sends, submits or buys
    * isn't refused: it comes back as needsApproval, the server asks the user
    * (notch, voice or chat), and only their OK sends it back with
-   * approvedLabel, which must still match the element. On Gmail the pause
-   * carries the email itself (draft), read only when this is its compose's
-   * real Send, or a content-free reason it couldn't be (draftSkipped). An OK
-   * for that email carries approvedDraftHash, and Send is pressed only if the
-   * compose still holds exactly that email. An OK without the hash, while a
-   * draft is readable, pauses again instead: no approval skips the check.
+   * approvedLabel, which must still match the element.
+   *
+   * Gmail's send controls (Send, Send & Archive) are stricter. The pause
+   * carries the email itself (draft), read from that control's compose. An
+   * OK must carry approvedDraftHash for that email, and the control is
+   * pressed only if the compose still holds exactly it (pressIfDraft). If
+   * the email can't be read, for any reason, there's no pause: the user
+   * presses Send themselves (SUBMIT_REQUIRES_USER with the reason code).
+   * Schedule send, in any form, is always the user's.
    */
   private async click(args: Record<string, unknown>, deadline: number) {
     const agentRef = stringArg(args, "ref")
@@ -352,9 +387,19 @@ export class ChromeExecutor {
     }
     const analyzed = analyzeElement(element)
     const label = analyzed.label || agentRef
-    // Gmail's Send, Send & Archive and Schedule send, found by Gmail's hooks
-    // (gmailSend), need approval whatever language their label is in.
-    const submitLike = analyzed.submitLike || element.gmailSend === true
+    // Schedule send (the arrow beside Send, its menu item, the schedule
+    // dialog's choices), found by Gmail's hooks in any language: never Flow's.
+    if (element.gmailSchedule === true) throw userPresses("schedule-send")
+    // Gmail's Send and Send & Archive, found by Gmail's hooks (gmailSend)
+    // whatever language their label is in, or, on Gmail, anything submit-like
+    // labelled "Send" in case those hooks change.
+    const labels = [label, element.labels.text, element.labels.ariaLabel]
+    const gmailSend =
+      element.gmailSend === true ||
+      (isGmailUrl(before) && analyzed.submitLike && labels.some((text) => Boolean(text) && SEND_WORD.test(text!)))
+    const submitLike = analyzed.submitLike || gmailSend
+    const approvedLabel = stringArg(args, "approvedLabel")
+    const approvedDraftHash = stringArg(args, "approvedDraftHash")
     const pause = (read: DraftOutcome | null) => ({
       needsApproval: true,
       tabId: tabKey(tabId),
@@ -364,35 +409,35 @@ export class ChromeExecutor {
       ...(read && "draft" in read ? { draft: read.draft } : {}),
       ...(read && "skipped" in read ? { draftSkipped: read.skipped } : {}),
     })
-    if (submitLike && stringArg(args, "approvedLabel") !== label) {
-      return pause(await readDraft(tabId, ref, frameId, before))
-    }
-    if (element.kind === "link" && element.href) {
-      const target = new URL(element.href, before).toString()
-      if (isPrivateNetworkUrl(target)) {
-        throw new ClientToolError("NAVIGATION_FAILED", `That link goes to a local or private address (${target}).`)
-      }
-    }
-    await trackActivity(tabId, frameId)
-    // An approved Send with a readable draft is pressed only for the email the
-    // user saw: approvedDraftHash must match a fresh read, and the page then
-    // compares that read and presses in one step. A missing hash, a changed or
-    // unreadable draft, or a refused press goes back to the user as a new
-    // pause ("the page changed"). Without a readable draft and without a hash,
-    // the plain confirmation was all the user saw, and the click goes as before.
-    const approvedDraftHash = stringArg(args, "approvedDraftHash")
-    let pressed = false
-    if (submitLike || approvedDraftHash) {
+
+    if (gmailSend) {
+      // Only an email the user saw is sent: approvedDraftHash must match a
+      // fresh read, and the page then compares that read and presses in one
+      // step. A missing or stale hash pauses again with what's there now.
+      // No readable email, now or at the press: the user presses it.
       const read = await readDraft(tabId, ref, frameId, before)
-      const draft = read && "draft" in read ? read.draft : null
-      if (draft || approvedDraftHash) {
-        if (!draft || draft.hash !== approvedDraftHash) return pause(read)
-        const press = await pressIfDraft(tabId, ref, frameId, draft)
-        if (!press.pressed) return pause(await readDraft(tabId, ref, frameId, before))
-        pressed = true
+      if (!read || "skipped" in read) throw userPresses(read ? read.skipped : "not-gmail")
+      if (approvedLabel !== label || read.draft.hash !== approvedDraftHash) return pause(read)
+      await trackActivity(tabId, frameId)
+      beforePress(deadline)
+      const press = await pressIfDraft(tabId, ref, frameId, read.draft)
+      if (!press.pressed) {
+        const now = await readDraft(tabId, ref, frameId, before)
+        if (now && "draft" in now) return pause(now)
+        throw userPresses(now ? now.skipped : "not-gmail")
       }
-    }
-    if (!pressed) {
+    } else {
+      if (submitLike && approvedLabel !== label) return pause(await readDraft(tabId, ref, frameId, before))
+      // A draft hash only ever approves a Gmail send control.
+      if (approvedDraftHash) return pause(await readDraft(tabId, ref, frameId, before))
+      if (element.kind === "link" && element.href) {
+        const target = new URL(element.href, before).toString()
+        if (isPrivateNetworkUrl(target)) {
+          throw new ClientToolError("NAVIGATION_FAILED", `That link goes to a local or private address (${target}).`)
+        }
+      }
+      await trackActivity(tabId, frameId)
+      beforePress(deadline)
       const { ok } = await runPageOp<{ ok: boolean }>(tabId, "domClick", { ref }, frameId)
       if (!ok) throw new ClientToolError("REF_NOT_FOUND", `Element ${agentRef} is not on the page. Take a new snapshot.`)
     }
@@ -400,8 +445,7 @@ export class ChromeExecutor {
     const tab = await chrome.tabs.get(tabId)
     // The page as it is now comes with the result, so Flow needn't ask for it.
     // A click the user approved (Send) ends the task: nothing more to read.
-    const approved = Boolean(stringArg(args, "approvedLabel"))
-    const snapshot = approved ? null : await pageSnapshot(tabId).catch(() => null)
+    const snapshot = approvedLabel ? null : await pageSnapshot(tabId).catch(() => null)
     return {
       tabId: tabKey(tabId),
       url: tab.url ?? "",

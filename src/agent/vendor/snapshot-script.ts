@@ -544,6 +544,8 @@ export function collabutePageScript(op: PageOp, arg: any): any {
         out.isFormDefault = out.buttonType === "submit" && isFormDefault(el);
       }
       if (sendControl(el)) out.gmailSend = true;
+      // [store review] Schedule send: Flow hands it to the user, never presses it.
+      if (scheduleControl(el)) out.gmailSchedule = true;
       return out;
     }
 
@@ -899,9 +901,17 @@ export function collabutePageScript(op: PageOp, arg: any): any {
   //               holds a form, and exactly one subject and one body
   //   send        .IZ .Up div > div[role=button], not .Uo (Send & Archive) or
   //               [aria-haspopup=true] (the schedule menu); the only one there
+  //   sendArchive .IZ .Up div > div[role=button].Uo, Send & Archive (a
+  //               reply's); read and checked exactly like send
+  //   moreSend    .IZ .Up div > [role=button][aria-haspopup=true], the arrow
+  //               beside Send that opens the schedule menu
+  //   schedule    [selector=scheduledSend], the menu's "Schedule send"
   //   subject     input[name=subjectbox]
   //   body        .Ap [g_editable=true], read as plain text (innerText)
-  //   from        input[name="from"], "" without one
+  //   from        input[name="from"]; the From picker's choices are
+  //               div.J-M.jQjAxd.J-M-awS[role=menu] > div.SK.AX >
+  //               div[value][role=menuitem] (from-manager.ts). Without a
+  //               picker (one account) and without the input, from is "".
   //   recipients  current UI: .GS .anm[name=to|cc|bcc] [role=listbox]
   //               [role=option][data-name], the address on data-hovercard-id,
   //               the name on data-name. No hidden inputs here: chips are the
@@ -915,23 +925,31 @@ export function collabutePageScript(op: PageOp, arg: any): any {
   // renames them, what they guard goes unnoticed:
   //   attachment  [name=attach], .dL (and any img in the body)
   //   trimmed     .ajR, the "show trimmed content" toggle of a quoted reply
-  //   schedule    [role=menuitem][selector=scheduledSend], the menu's
-  //               "Schedule send" (see sendControl below)
-  // Anything unsure is no draft, and the user gets the plain confirmation.
+  //   schedule    the dialog Gmail opens from "Schedule send" (presets such
+  //   dialog      as "Tomorrow morning", "Pick date & time"). No hook is
+  //               known, so it's matched loosely: see scheduleDialog below.
+  // Anything unsure is no draft. Flow in Chrome then hands the press to the
+  // user (they press Send in Gmail); it never asks a plain "Send?".
   // The reason (DraftSkipReason) names a check, never an address or any text.
   //
   // Send controls (sendControl): send, Send & Archive ([role=button].Uo) and
-  // the schedule menu item are submit-like whatever their label says, since
-  // the label is localized ("Senden", "ارسال", "送信") and SUBMIT_TEXT only
-  // knows English. describe() reports them as gmailSend; Flow in Chrome's
-  // click asks for approval on it. A missed hook here means a click without
+  // every schedule control (scheduleControl) are submit-like whatever their
+  // label says, since the label is localized ("Senden", "ارسال", "送信") and
+  // SUBMIT_TEXT only knows English. describe() reports them as gmailSend,
+  // and schedule controls also as gmailSchedule, which Flow never presses
+  // (it hands them to the user). A missed hook here means a click without
   // approval, so these are matched loosely (anywhere on the page).
   const GMAIL = {
     composeRoot: "[role=dialog], div[role=region]",
     send: ".IZ .Up div > div[role=button]:not(.Uo):not([aria-haspopup=true])",
+    // [store review] Send & Archive inside a compose's own toolbar.
+    sendArchive: ".IZ .Up div > div[role=button].Uo:not([aria-haspopup=true])",
+    moreSend: ".IZ .Up div > [role=button][aria-haspopup=true], .IZ .Up .hG[role=button]",
     subject: "input[name=subjectbox]",
     body: ".Ap [g_editable=true]",
     from: 'input[name="from"]',
+    // [store review] The From picker's choices: present only with several aliases.
+    fromChoice: "div.J-M.jQjAxd.J-M-awS[role=menu] > div.SK.AX > div[value][role=menuitem]",
     fields: ["to", "cc", "bcc"],
     recipients: ".GS",
     row: (field: string) => `.anm[name="${field}"]`,
@@ -944,12 +962,32 @@ export function collabutePageScript(op: PageOp, arg: any): any {
     attachment: "[name=attach], .dL",
     trimmed: ".ajR",
     sendAndArchive: "[role=button].Uo",
-    scheduleSend: "[role=menuitem][selector=scheduledSend]",
+    // [store review] InboxSDK's getScheduleSendButton: any element, not only a menuitem.
+    scheduleSend: "[selector=scheduledSend]",
+    dialog: "[role=dialog], [role=alertdialog]",
+    // Every chip or token a recipient area can hold, read or not.
+    recipientToken: "[role=option], .vR, [data-hovercard-id]",
   };
   const isGmail = (): boolean => location.protocol === "https:" && location.hostname === "mail.google.com";
+  // [store review] The schedule dialog (presets, "Pick date & time", its
+  // own "Schedule send"). Its markup isn't known, so: any Gmail dialog that
+  // isn't a compose (no form, no send toolbar), while a compose is open
+  // somewhere on the page (the dialog only opens from one). That also
+  // catches other dialogs opened while composing (insert link, discard?):
+  // they're handed to the user too. More caution, never less.
+  const scheduleDialog = (el: Element): boolean => {
+    const dialog = el.closest(GMAIL.dialog);
+    if (!dialog || dialog.querySelector("form") || dialog.querySelector(".IZ .Up")) return false;
+    if (dialog.closest("form") || dialog.closest(".IZ")) return false;
+    return Boolean(el.ownerDocument.querySelector(".IZ .Up"));
+  };
+  // [store review] Schedule send in any form: the arrow beside Send, its
+  // menu item, and the dialog's choices. Flow never presses these.
+  const scheduleControl = (el: Element): boolean =>
+    isGmail() && (el.matches([GMAIL.moreSend, GMAIL.scheduleSend].join(", ")) || scheduleDialog(el));
   // One of Gmail's own send controls (see above), on Gmail only.
   const sendControl = (el: Element): boolean =>
-    isGmail() && el.matches([GMAIL.send, GMAIL.sendAndArchive, GMAIL.scheduleSend].join(", "));
+    isGmail() && (el.matches([GMAIL.send, GMAIL.sendAndArchive].join(", ")) || scheduleControl(el));
   type DraftSkip = BrowserDraftSkipReason;
   type DraftRead = { site: "gmail"; from: string; to: string[]; cc: string[]; bcc: string[]; subject: string; body: string };
   class Skip {
@@ -1004,10 +1042,15 @@ export function collabutePageScript(op: PageOp, arg: any): any {
     }
     return null;
   };
-  // A field's chips: the current UI's row, else the older UI's.
-  const fieldRecipients = (root: Element, body: Element, field: string): string[] => {
+  // The compose's recipient areas (.GS), outside the body.
+  const recipientSections = (root: Element, body: Element): Element[] =>
+    Array.from(root.querySelectorAll(GMAIL.recipients)).filter((n) => !body.contains(n));
+  // A field's chips: the current UI's row, else the older UI's. [store
+  // review] Every chip it reads (or judges empty) goes into `seen`, so
+  // checkAllChipsRead can tell a chip no field accounts for.
+  const fieldRecipients = (root: Element, body: Element, field: string, seen: Set<Element>): string[] => {
     const outsideBody = (n: Element) => !body.contains(n);
-    const sections = Array.from(root.querySelectorAll(GMAIL.recipients)).filter(outsideBody);
+    const sections = recipientSections(root, body);
     const inSections = (selector: string) =>
       unique(sections.flatMap((s) => Array.from(s.querySelectorAll(selector)))).filter(outsideBody);
     const rows = inSections(GMAIL.row(field));
@@ -1034,6 +1077,7 @@ export function collabutePageScript(op: PageOp, arg: any): any {
         return [];
       }
       return Array.from(listboxes[0].querySelectorAll(GMAIL.chip)).map((chip) => {
+        seen.add(chip);
         // InboxSDK reads [role=option][data-name]; any other option that
         // holds an address or text is a chip we can't read.
         if (!chip.hasAttribute("data-name")) {
@@ -1054,6 +1098,7 @@ export function collabutePageScript(op: PageOp, arg: any): any {
       ].join(", ");
       if (row.querySelector(others)) throw new Skip("recipient-row");
       return Array.from(row.querySelectorAll(GMAIL.oldChip)).map((chip) => {
+        seen.add(chip);
         const inputs = Array.from(chip.children).filter((c) => c.matches(GMAIL.oldChipInput));
         if (inputs.length !== 1) throw new Skip("chip-without-address");
         if (inputs[0].getAttribute("name") !== field) throw new Skip("recipient-row");
@@ -1061,6 +1106,39 @@ export function collabutePageScript(op: PageOp, arg: any): any {
       });
     }
     return [];
+  };
+  // [store review] Every chip or token in the recipient area must be one a
+  // field read: a row we couldn't place (a renamed Bcc row, a new UI) would
+  // otherwise hide its recipients from the card while Gmail sends to them.
+  // A token inside a chip (its address span) counts as that chip.
+  const checkAllChipsRead = (root: Element, body: Element, seen: Set<Element>) => {
+    for (const section of recipientSections(root, body)) {
+      for (const token of Array.from(section.querySelectorAll(GMAIL.recipientToken))) {
+        if (body.contains(token)) continue;
+        const chip = token.closest(`${GMAIL.chip}, ${GMAIL.oldChip}`) ?? token;
+        if (!seen.has(chip)) throw new Skip("recipient-row");
+      }
+    }
+  };
+  // [store review] From, decided from the DOM: the From input when there is
+  // one; a compose whose From picker is present (several aliases) must have
+  // a readable From that is one of the picker's choices, else it fails. A
+  // compose with neither (one account, no picker) keeps from "".
+  const readFrom = (root: Element, body: Element): string => {
+    const froms = Array.from(root.querySelectorAll(GMAIL.from)).filter((n) => !body.contains(n));
+    const choices = Array.from(root.querySelectorAll(GMAIL.fromChoice)).filter((n) => !body.contains(n));
+    if (froms.length > 1) throw new Skip("from-unreadable");
+    if (!froms.length) {
+      if (choices.length) throw new Skip("from-unreadable");
+      return "";
+    }
+    const from = parseRecipient((froms[0] as HTMLInputElement).value, "from-unreadable");
+    if (choices.length) {
+      const address = (/<([^<>]+)>$/.exec(from)?.[1] ?? from).toLowerCase();
+      const listed = choices.some((c) => norm(c.getAttribute("value")).toLowerCase() === address);
+      if (!listed) throw new Skip("from-unreadable");
+    }
+    return from;
   };
   // A shown collapsed summary must agree with the chips: every address it
   // names is one, and with a "+N", it names all of them.
@@ -1106,15 +1184,53 @@ export function collabutePageScript(op: PageOp, arg: any): any {
     const squeeze = (value: string | null | undefined) => (value ?? "").replace(/\s+/g, "");
     if (squeeze((body as HTMLElement).innerText) !== squeeze(body.textContent)) throw new Skip("hidden-content");
   };
+  // [store review] A link's target, unless its text already says it.
+  const linkTarget = (a: Element): string | null => {
+    const raw = (a.getAttribute("href") ?? "").trim();
+    const href = (a as HTMLAnchorElement).href || raw;
+    if (!href) return null;
+    const text = norm(a.textContent);
+    if (text === href || text === raw || `mailto:${text}` === href || `${text}/` === href) return null;
+    return href;
+  };
+  // The body as plain text (innerText), with each link's target after it as
+  // "text <href>" [store review], so the card shows, and the hash covers,
+  // where links go. No DOM is changed: the insertion point is found by
+  // counting non-space characters up to the link's end (a Range over the
+  // DOM), which match innerText's one to one because checkBody already
+  // made sure innerText and textContent differ only in whitespace.
   const plainText = (el: Element): string => {
     const html = el as HTMLElement;
-    const text = typeof html.innerText === "string" ? html.innerText : el.textContent || "";
+    let text = typeof html.innerText === "string" ? html.innerText : el.textContent || "";
+    const inserts: { at: number; text: string }[] = [];
+    for (const a of Array.from(el.querySelectorAll("a[href]"))) {
+      const href = linkTarget(a);
+      if (!href) continue;
+      const range = el.ownerDocument.createRange();
+      range.setStart(el, 0);
+      range.setEndAfter(a);
+      const solid = range.toString().replace(/\s+/g, "").length;
+      // Index in text just after its solid-th non-space character.
+      let at = 0;
+      let count = 0;
+      for (; at < text.length && count < solid; at += 1) {
+        if (!/\s/.test(text[at])) count += 1;
+      }
+      // innerText has fewer characters than the DOM: something is hidden.
+      if (count < solid) throw new Skip("hidden-content");
+      inserts.push({ at, text: ` <${href}>` });
+    }
+    for (const insert of inserts.sort((x, y) => y.at - x.at)) {
+      text = text.slice(0, insert.at) + insert.text + text.slice(insert.at);
+    }
     return text.replace(/\u00a0/g, " ").replace(/\r\n?/g, "\n").replace(/\s+$/, "");
   };
   const readGmailDraft = (el: Element | null): DraftRead => {
     if (!isGmail()) throw new Skip("not-gmail");
     if (!el) throw new Skip("no-element");
-    if (!el.matches(GMAIL.send)) throw new Skip("not-send");
+    // [store review] Send & Archive is read and checked exactly like Send.
+    const control = el.matches(GMAIL.send) ? GMAIL.send : el.matches(GMAIL.sendArchive) ? GMAIL.sendArchive : null;
+    if (!control) throw new Skip("not-send");
     const root = composeRoot(el);
     if (!root) throw new Skip("no-compose");
     const subjects = Array.from(root.querySelectorAll(GMAIL.subject));
@@ -1123,7 +1239,7 @@ export function collabutePageScript(op: PageOp, arg: any): any {
     const subject = subjects[0] as HTMLInputElement;
     const body = bodies[0];
     if (body.contains(el)) throw new Skip("not-send");
-    const sends = Array.from(root.querySelectorAll(GMAIL.send)).filter(
+    const sends = Array.from(root.querySelectorAll(control)).filter(
       (s) => !body.contains(s) && root.contains(s.closest(".Up")?.closest(".IZ") ?? null),
     );
     if (!sends.includes(el)) throw new Skip("not-send");
@@ -1136,10 +1252,10 @@ export function collabutePageScript(op: PageOp, arg: any): any {
         box.tagName === "INPUT" || box.tagName === "TEXTAREA" ? (box as HTMLInputElement).value : box.textContent;
       if (norm(typed)) throw new Skip("typed-text");
     }
-    const froms = Array.from(root.querySelectorAll(GMAIL.from)).filter((n) => !body.contains(n));
-    if (froms.length > 1) throw new Skip("from-unreadable");
-    const from = froms.length ? parseRecipient((froms[0] as HTMLInputElement).value, "from-unreadable") : "";
-    const [to, cc, bcc] = GMAIL.fields.map((field) => fieldRecipients(root, body, field));
+    const from = readFrom(root, body);
+    const seen = new Set<Element>();
+    const [to, cc, bcc] = GMAIL.fields.map((field) => fieldRecipients(root, body, field, seen));
+    checkAllChipsRead(root, body, seen);
     if (to.length + cc.length + bcc.length === 0) throw new Skip("no-recipient");
     checkCover(root, body, [...to, ...cc, ...bcc]);
     checkBody(root, body);
@@ -1380,9 +1496,10 @@ export function collabutePageScript(op: PageOp, arg: any): any {
       // { draft } around arg.ref, which must be its compose's Send, or { skipped }.
       return gmailDraft(findRef(String(arg?.ref ?? "")));
     case "pressIfDraft": {
-      // Approved Send, one synchronous step: re-read the draft, and press
-      // only if it is still exactly arg.expected (draftJson of the approved
-      // read). Nothing can run between the compare and the click.
+      // Approved Send (or Send & Archive), one synchronous step: re-read the
+      // draft, and press only if it is still exactly arg.expected (draftJson
+      // of the approved read, link targets included). Nothing can run
+      // between the compare and the click.
       const el = findRef(String(arg?.ref ?? ""));
       const read = gmailDraft(el);
       if ("skipped" in read) return { pressed: false, skipped: read.skipped };

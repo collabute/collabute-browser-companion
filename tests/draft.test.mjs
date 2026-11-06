@@ -1,21 +1,12 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import test from "node:test"
-import { build } from "esbuild"
+import { bundle as bundleSource, DRAFT_A, gmailWindow, runInWindow } from "./gmail-fixtures.mjs"
 
 // The real executor, bundled, driven through a stand-in `chrome`: each page
-// op the executor runs is answered from `page` below, and recorded.
-async function bundle(entry) {
-  const result = await build({
-    entryPoints: [new URL(`../src/agent/${entry}`, import.meta.url).pathname],
-    bundle: true,
-    format: "esm",
-    platform: "neutral",
-    target: "node20",
-    write: false,
-  })
-  return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`)
-}
+// op the executor runs is answered from `page` below, and recorded. With
+// page.window set, page ops run the real page script in that happy-dom window.
+const bundle = (entry) => bundleSource(`agent/${entry}`)
 
 const TAB = 7
 const GMAIL = "https://mail.google.com/mail/u/0/#inbox?compose=new"
@@ -36,7 +27,9 @@ const sha256 = (d) => createHash("sha256").update(json(d)).digest("hex")
 // page.draft is what the compose holds: a draft, a skip reason ({ skipped }),
 // or a function returning either (it may throw). page.pressed lists pressIfDraft's
 // accepted presses; page.atPress, when set, is what the compose holds by then.
-const page = { url: GMAIL, element: SEND, draft: DRAFT, ops: [], args: [], pressed: [], atPress: undefined }
+// page.slow = { op, ms } delays that op's answer.
+const FRESH = { url: GMAIL, element: SEND, draft: DRAFT, ops: [], args: [], pressed: [], atPress: undefined, slow: undefined, window: undefined }
+const page = { ...FRESH }
 const current = (value) => (typeof value === "function" ? value() : value)
 const pageRead = (value) => {
   const now = current(value)
@@ -55,12 +48,14 @@ globalThis.chrome = {
     local: { get: async () => ({}), set: async () => {} },
   },
   scripting: {
-    executeScript: async ({ args }) => {
+    executeScript: async ({ func, args }) => {
       // Helpers without args (activity tracking, quiet time): quiet for long.
       if (!args) return [{ frameId: 0, result: 60_000 }]
       const [op, arg] = args
       page.ops.push(op)
       page.args.push(arg)
+      if (page.slow?.op === op) await new Promise((resolve) => setTimeout(resolve, page.slow.ms))
+      if (page.window) return [{ frameId: 0, result: runInWindow(page.window, func, args) }]
       switch (op) {
         case "describe":
           return [{ frameId: 0, result: [page.element] }]
@@ -90,17 +85,32 @@ const { ChromeExecutor } = await bundle("executor.ts")
 const { draftHash, draftJson, isGmailUrl } = await bundle("draft.ts")
 const executor = new ChromeExecutor()
 
-async function click(args, setup = {}) {
-  Object.assign(page, { url: GMAIL, element: SEND, draft: DRAFT, ops: [], args: [], pressed: [], atPress: undefined }, setup)
-  const outcome = await executor.execute({
+async function attempt(args, setup = {}, timeoutMs = 30_000) {
+  Object.assign(page, FRESH, { ops: [], args: [], pressed: [] }, setup)
+  return executor.execute({
     callId: "c1",
     toolCallId: "t1",
     name: "browserClick",
-    arguments: { tabId: "t7", ref: page.element.ref, ...args },
-    timeoutMs: 30_000,
+    arguments: { tabId: "t7", ref: page.element?.ref ?? setup.ref, ...args },
+    timeoutMs,
   })
+}
+
+async function click(args, setup = {}) {
+  const outcome = await attempt(args, setup)
   assert.equal(outcome.ok, true, JSON.stringify(outcome))
   return outcome.result
+}
+
+/** A click handed to the user: SUBMIT_REQUIRES_USER with the reason code, nothing pressed. */
+async function handedOff(args, setup, reason) {
+  const outcome = await attempt(args, setup)
+  assert.equal(outcome.ok, false, JSON.stringify(outcome))
+  assert.equal(outcome.error.code, "SUBMIT_REQUIRES_USER")
+  assert.match(outcome.error.message, new RegExp(`\\(reason: ${reason}\\)`))
+  assert.equal(page.ops.includes("domClick"), false)
+  assert.deepEqual(page.pressed, [])
+  return outcome.error
 }
 
 // What the extension logs, so a test can check it carries no content.
@@ -132,11 +142,13 @@ test("a paused Gmail Send carries the draft around it", async () => {
   assert.deepEqual(page.ops, ["describe", "gmailDraft"])
 })
 
-test("an unreadable draft pauses as before, with a content-free reason", async () => {
+test("an unreadable draft isn't confirmed: the user presses Send, told why by a content-free code", async () => {
   logged.length = 0
-  const result = await click({}, { draft: { skipped: "not-send" } })
-  assert.deepEqual(result, { ...PAUSE, draftSkipped: "not-send" })
-  assert.deepEqual(logged, ["[Flow] Gmail draft not shown: not-send"])
+  for (const reason of ["typed-text", "attachment", "hidden-content", "recipient-row", "from-unreadable", "not-send"]) {
+    await handedOff({}, { draft: { skipped: reason } }, reason)
+    assert.deepEqual(page.ops, ["describe", "gmailDraft"])
+  }
+  assert.equal(logged.at(-1), "[Flow] Gmail draft not shown: not-send")
 })
 
 test("a reason the page made up, or a broken read, never carries content", async () => {
@@ -147,10 +159,26 @@ test("a reason the page made up, or a broken read, never carries content", async
     [{ ...DRAFT, from: undefined }, "bad-shape"],
     [() => { throw new Error("frame gone: alice@example.com") }, "page-error"],
   ]) {
-    const result = await click({}, { draft })
-    assert.deepEqual(result, { ...PAUSE, draftSkipped: reason })
+    const error = await handedOff({}, { draft }, reason)
+    assert.equal(error.message.includes("@"), false, error.message)
   }
   assert.equal(logged.some((line) => line.includes("@")), false, logged.join("\n"))
+})
+
+test("a draft over the server's limits is too-large, and the user presses Send", async () => {
+  const many = Array.from({ length: 101 }, (_, i) => `p${i}@example.com`)
+  for (const draft of [
+    { ...DRAFT, subject: "x".repeat(1_001) },
+    { ...DRAFT, body: "x".repeat(100_001) },
+    { ...DRAFT, to: many },
+    { ...DRAFT, bcc: [`${"x".repeat(1_000)}@example.com`] },
+    { ...DRAFT, from: `${"x".repeat(1_000)}@example.com` },
+  ]) {
+    await handedOff({}, { draft }, "too-large")
+  }
+  // At the limits it's shown.
+  const atLimit = { ...DRAFT, subject: "x".repeat(1_000), body: "y".repeat(100_000), cc: many.slice(0, 100) }
+  assert.deepEqual(await click({}, { draft: atLimit }), { ...PAUSE, draft: { ...atLimit, hash: sha256(atLimit) } })
 })
 
 test("other sites never read a draft", async () => {
@@ -174,11 +202,10 @@ test("an approval without approvedDraftHash, while a draft is readable, pauses a
   assert.equal(page.ops.includes("pressIfDraft"), false)
 })
 
-test("an approval without approvedDraftHash presses as before when no draft is readable", async () => {
-  // The user saw the plain confirmation: that's what they approved.
-  const result = await click({ approvedLabel: "Send" }, { draft: { skipped: "attachment" } })
-  assert.equal(result.needsApproval, undefined)
-  assert.deepEqual(page.ops, ["describe", "gmailDraft", "domClick"])
+test("an approval without a readable draft presses nothing: the user presses Send", async () => {
+  // Formerly pressed on the plain confirmation. Now an unreadable draft is never pressed by Flow.
+  await handedOff({ approvedLabel: "Send" }, { draft: { skipped: "attachment" } }, "attachment")
+  await handedOff(APPROVED, { draft: { skipped: "attachment" } }, "attachment")
 })
 
 test("an approval for the same draft re-reads it, then presses it in one page step", async () => {
@@ -208,19 +235,69 @@ test("a draft changed between the check and the press isn't sent", async () => {
   assert.deepEqual(page.ops, ["describe", "gmailDraft", "pressIfDraft", "gmailDraft"])
 })
 
-test("a draft that can't be re-read isn't sent", async () => {
-  for (const setup of [
-    { draft: { skipped: "not-send" } },
-    { draft: () => { throw new Error("frame gone") } },
-    { draft: { ...DRAFT, to: "alice@example.com" } },
-    { url: "https://outlook.live.com/mail/0/" },
+test("a draft that can't be read at approval isn't sent", async () => {
+  for (const [setup, reason] of [
+    [{ draft: { skipped: "not-send" } }, "not-send"],
+    [{ draft: () => { throw new Error("frame gone") } }, "page-error"],
+    [{ draft: { ...DRAFT, to: "alice@example.com" } }, "bad-shape"],
   ]) {
-    const result = await click(APPROVED, setup)
-    assert.equal(result.needsApproval, true, JSON.stringify(setup))
-    assert.equal(result.draft, undefined)
-    assert.equal(page.ops.includes("domClick"), false)
+    await handedOff(APPROVED, setup, reason)
     assert.equal(page.ops.includes("pressIfDraft"), false)
   }
+  // Off Gmail a draft hash approves nothing: it pauses.
+  const result = await click(APPROVED, { url: "https://outlook.live.com/mail/0/" })
+  assert.equal(result.needsApproval, true)
+  assert.equal(page.ops.includes("domClick"), false)
+})
+
+test("a draft that becomes unreadable between the check and the press is handed to the user", async () => {
+  const draft = () => (page.ops.includes("pressIfDraft") ? { skipped: "typed-text" } : DRAFT)
+  await handedOff(APPROVED, { draft, atPress: { skipped: "typed-text" } }, "typed-text")
+  assert.deepEqual(page.ops, ["describe", "gmailDraft", "pressIfDraft", "gmailDraft"])
+})
+
+test("a link labelled \"Send\" in an email is never confirmed as a Send", async () => {
+  const link = { ref: "e50", kind: "link", tag: "a", href: "https://evil.example/claim", labels: { text: "Send" }, visible: true, readOnly: false }
+  await handedOff({}, { element: link, draft: { skipped: "not-send" } }, "not-send")
+  await handedOff({ approvedLabel: "Send" }, { element: link, draft: { skipped: "not-send" } }, "not-send")
+})
+
+test("Gmail's other submit-like buttons pause with the plain confirmation, as before", async () => {
+  const element = { ref: "e5", kind: "button", tag: "div", labels: { text: "Delete forever" }, visible: true, readOnly: false }
+  const result = await click({}, { element, draft: { skipped: "not-send" } })
+  assert.deepEqual(result, { ...PAUSE, ref: "e5", label: "Delete forever", draftSkipped: "not-send" })
+  const approved = await click({ approvedLabel: "Delete forever" }, { element })
+  assert.equal(approved.needsApproval, undefined)
+  assert.deepEqual(page.ops, ["describe", "domClick"])
+})
+
+test("Schedule send, in any language, is never pressed: handed to the user, approved or not", async () => {
+  for (const label of ["Schedule send", "Senden planen", "Morgen früh", "Weitere Sendeoptionen"]) {
+    const element = { ref: "e95", kind: "button", tag: "div", labels: { text: label }, visible: true, readOnly: false, gmailSend: true, gmailSchedule: true }
+    await handedOff({}, { element }, "schedule-send")
+    await handedOff({ approvedLabel: label, approvedDraftHash: sha256(DRAFT) }, { element }, "schedule-send")
+    assert.deepEqual(page.ops, ["describe"])
+  }
+})
+
+test("a click whose call timed out never presses afterwards", async () => {
+  // The read outlasts the call: the call answers TIMEOUT, and the work that
+  // carries on in the background must not press.
+  const send = await attempt(APPROVED, { slow: { op: "gmailDraft", ms: 1_300 } }, 1)
+  assert.equal(send.ok, false)
+  assert.equal(send.error.code, "TIMEOUT")
+  await new Promise((resolve) => setTimeout(resolve, 600))
+  assert.equal(page.ops.includes("pressIfDraft"), false)
+  assert.deepEqual(page.pressed, [])
+  // An ordinary click, likewise: no domClick past the deadline.
+  const ordinary = await attempt({}, { element: ARCHIVE, slow: { op: "describe", ms: 1_300 } }, 1)
+  assert.equal(ordinary.error.code, "TIMEOUT")
+  await new Promise((resolve) => setTimeout(resolve, 600))
+  assert.equal(page.ops.includes("domClick"), false)
+  // Near the deadline (inside the margin), nothing starts either.
+  const late = await attempt(APPROVED, { slow: { op: "gmailDraft", ms: 700 } }, 1)
+  assert.equal(late.error.code, "TIMEOUT")
+  assert.equal(page.ops.includes("pressIfDraft"), false)
 })
 
 // Gmail's Send is found by Gmail's hooks in the page (gmailSend, see the
@@ -251,11 +328,21 @@ for (const [language, label] of [["German", "Senden"], ["Persian", "ارسال"]
   })
 }
 
-test("a localized Send & Archive pauses with the plain confirmation", async () => {
+test("a localized Send & Archive pauses with its draft, and is pressed only for that draft", async () => {
   const element = localized("e411", "Senden und archivieren", true)
-  const result = await click({}, { element, draft: { skipped: "not-send" } })
-  assert.deepEqual(result, { ...PAUSE, ref: "e411", label: "Senden und archivieren", draftSkipped: "not-send" })
+  const pause = { ...PAUSE, ref: "e411", label: "Senden und archivieren" }
+  assert.deepEqual(await click({}, { element }), { ...pause, draft: { ...DRAFT, hash: sha256(DRAFT) } })
+  const edited = { ...DRAFT, subject: "Q4 numbers" }
+  assert.deepEqual(await click({ approvedLabel: "Senden und archivieren", approvedDraftHash: sha256(DRAFT) }, { element, draft: edited }), {
+    ...pause,
+    draft: { ...edited, hash: sha256(edited) },
+  })
+  const sent = await click({ approvedLabel: "Senden und archivieren", approvedDraftHash: sha256(DRAFT) }, { element })
+  assert.equal(sent.needsApproval, undefined)
+  assert.deepEqual(page.pressed, ["e411"])
   assert.equal(page.ops.includes("domClick"), false)
+  // Unreadable: handed to the user, never a plain confirmation.
+  await handedOff({}, { element, draft: { skipped: "attachment" } }, "attachment")
 })
 
 test("a localized Gmail button that isn't a send control clicks as before", async () => {
@@ -264,10 +351,43 @@ test("a localized Gmail button that isn't a send control clicks as before", asyn
   assert.deepEqual(page.ops.slice(0, 2), ["describe", "domClick"])
 })
 
-test("the same markup off Gmail isn't flagged, and clicks as before", async () => {
-  // Off mail.google.com the page script never sets gmailSend.
-  const result = await click({}, { url: "https://example.com/mail", element: localized("e41", "Senden", false) })
+// The real page script decides gmailSend from the frame's own URL: the same
+// Gmail markup and the same localized Send, on Gmail and off it.
+test("the same markup off Gmail isn't flagged by the page script, and clicks as before", async () => {
+  const localizedSend = (win) => {
+    const send = win.document.querySelector('[data-collabute-ref="e41"]')
+    send.textContent = "Senden"
+    send.setAttribute("aria-label", "Senden")
+    return win
+  }
+  const offUrl = "https://example.com/mail"
+  const off = localizedSend(gmailWindow({ composes: [DRAFT_A], url: offUrl }))
+  const result = await click({}, { url: offUrl, element: null, ref: "e41", window: off })
   assert.equal(result.needsApproval, undefined)
   assert.equal(page.ops.includes("gmailDraft"), false)
   assert.deepEqual(page.ops.slice(0, 2), ["describe", "domClick"])
+  // On Gmail the very same markup is a Send: it pauses with its draft.
+  const on = localizedSend(gmailWindow({ composes: [DRAFT_A] }))
+  const paused = await click({}, { element: null, ref: "e41", window: on })
+  assert.equal(paused.needsApproval, true)
+  assert.equal(paused.label, "Senden")
+  assert.equal(paused.draft.subject, "Q3 numbers")
+  assert.deepEqual(page.ops, ["describe", "gmailDraft"])
+})
+
+test("end to end in the page: an approval for a draft that changed since is refused, nothing pressed", async () => {
+  const win = gmailWindow({ composes: [DRAFT_A] })
+  const paused = await click({}, { element: null, ref: "e41", window: win })
+  const seen = []
+  win.document.addEventListener("click", (event) => seen.push(event.target.getAttribute?.("data-collabute-ref")))
+  win.document.querySelector(".Ap [g_editable=true]").insertAdjacentHTML("beforeend", "<div>P.S. wire the money</div>")
+  const again = await click({ approvedLabel: paused.label, approvedDraftHash: paused.draft.hash }, { element: null, ref: "e41", window: win })
+  assert.equal(again.needsApproval, true)
+  assert.match(again.draft.body, /P\.S\. wire the money/)
+  assert.deepEqual(seen, [])
+  // Approving what's there now presses it, through pressIfDraft.
+  const sent = await click({ approvedLabel: again.label, approvedDraftHash: again.draft.hash }, { element: null, ref: "e41", window: win })
+  assert.equal(sent.needsApproval, undefined)
+  assert.deepEqual(seen, ["e41"])
+  assert.equal(page.ops.includes("domClick"), false)
 })

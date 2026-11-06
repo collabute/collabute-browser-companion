@@ -14,7 +14,8 @@ Flow in Chrome lets Flow, the assistant in the Collabute desktop app, work in yo
 
 - Uses the sites you're already signed in to. No passwords are shared with Collabute.
 - Works in its own tabs. Flow can read the tab you're on, but it only clicks and scrolls in tabs it opened.
-- Hands you anything only you should do. Submit-like clicks (buy, send, delete) and sensitive fields (passwords, payment, ID numbers) are refused in code; for those and for sign-ins, Flow brings the tab to the front and shows a bar so you can finish or stop.
+- Asks before anything final. Flow presses a send, submit, buy or delete control only after you OK it in Collabute (notch, voice or chat), and a Gmail send is pressed only if the email still matches the one you were shown. When Flow is about to send a Gmail email, it reads the draft (from, to, cc, bcc, subject, body) and sends it to Collabute to show you.
+- Hands you anything only you should do. Gmail's Schedule send, and a Gmail email Flow can't read in full (for example one with an attachment), are left for you to press. Sensitive fields (passwords, payment, ID numbers) are refused in code. For those and for sign-ins, Flow brings the tab to the front and shows a bar so you can finish or stop.
 - You choose the access. Website access is optional and asked for with one click when you connect; remove it any time in Chrome.
 
 Requires the Collabute desktop app and a Collabute account. Pair the extension from Collabute's settings, then grant website access.
@@ -27,7 +28,7 @@ Requires the Collabute desktop app and a Collabute account. Pair the extension f
 
 ## Privacy disclosure summary
 
-Only while doing a task the user asked Flow to do, the extension sends Collabute the URL, title, visible text and structure of the pages Flow works on (and a screenshot when a page has no readable text). Collabute uses it, including with its AI providers, only to complete the request. The extension stores a revocable opaque device credential, an installation identifier and a short list of hostnames locally, transmits data only over HTTPS to Collabute, and does not sell data or use it for advertising.
+Only while doing a task the user asked Flow to do, the extension sends Collabute the URL, title, visible text and structure of the pages Flow works on (and a screenshot when a page has no readable text). When Flow is about to send a Gmail email, the extension reads that draft (from, to, cc, bcc, subject and body, with link targets) and sends it to Collabute to show the user. The email is sent only after the user approves it, and only if it still matches what they approved. Collabute uses this data, including with its AI providers, only to complete the request. The extension stores a revocable opaque device credential, an installation identifier and a short list of hostnames locally, transmits data only over HTTPS to Collabute, and does not sell data or use it for advertising.
 
 ## Chrome Web Store Privacy practices answers
 
@@ -53,7 +54,7 @@ Groups the tabs Flow opens under a "Flow" tab group so the user can see and clos
 
 ### scripting justification
 
-Injects the extension's bundled page script into Flow's tabs to read the page's text and structure, click and scroll, and show the in-page handoff bar. No remote code.
+Injects the extension's bundled page script into Flow's tabs to read the page's text and structure, click and scroll, read a Gmail draft at its Send button so the user can approve that exact email, and show the in-page handoff bar. No remote code.
 
 ### Host permission justification
 

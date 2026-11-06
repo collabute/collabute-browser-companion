@@ -68,10 +68,13 @@ export interface BrowserDraft {
   hash: string
 }
 
-// Why a Gmail Send paused without a draft (needsApproval's `draftSkipped`),
-// so a first real run shows which check failed. It names a check, never an
-// address or any text. The extension adds page-error and bad-shape when the
-// page op itself fails or returns something unexpected.
+// Why a Gmail Send has no draft to show, so a first real run shows which
+// check failed. It names a check, never an address or any text. Flow in
+// Chrome then hands the press to the user (SUBMIT_REQUIRES_USER, the code in
+// its message) instead of asking a plain "Send?". The extension adds
+// page-error and bad-shape when the page op itself fails or returns
+// something unexpected, and too-large when the draft is over the server's
+// limits (subject 1,000, body 100,000, 1,000 per address, 100 per list).
 export type BrowserDraftSkipReason =
   | "not-gmail"
   | "no-element"
@@ -91,5 +94,6 @@ export type BrowserDraftSkipReason =
   | "changed"
   | "page-error"
   | "bad-shape"
+  | "too-large"
 
 export type FillFieldKind = "text" | "textarea" | "select" | "radio" | "checkbox" | "other"

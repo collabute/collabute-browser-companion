@@ -49,6 +49,7 @@ const REASONS: Record<BrowserDraftSkipReason, true> = {
   changed: true,
   "page-error": true,
   "bad-shape": true,
+  "too-large": true,
 }
 const reasonOf = (value: unknown): BrowserDraftSkipReason =>
   typeof value === "string" && Object.hasOwn(REASONS, value) ? (value as BrowserDraftSkipReason) : "bad-shape"
@@ -62,7 +63,12 @@ function skipped(reason: BrowserDraftSkipReason): { skipped: BrowserDraftSkipRea
 const strings = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((item) => typeof item === "string")
 
-function draftShape(value: unknown): DraftRead | null {
+// The server's limits on a draft it shows (meeting-service browser-tools'
+// chromeClickDraft schema). A draft over them can't be shown, so it can't
+// be approved: too-large, and the user presses Send.
+export const DRAFT_LIMITS = { subject: 1_000, body: 100_000, address: 1_000, addresses: 100 } as const
+
+function draftShape(value: unknown): DraftRead | "bad-shape" | "too-large" {
   const read = value as Partial<DraftRead> | null
   if (
     !read ||
@@ -74,15 +80,25 @@ function draftShape(value: unknown): DraftRead | null {
     typeof read.subject !== "string" ||
     typeof read.body !== "string"
   ) {
-    return null
+    return "bad-shape"
+  }
+  const lists = [read.to, read.cc, read.bcc]
+  if (
+    read.subject.length > DRAFT_LIMITS.subject ||
+    read.body.length > DRAFT_LIMITS.body ||
+    read.from.length > DRAFT_LIMITS.address ||
+    lists.some((list) => list.length > DRAFT_LIMITS.addresses || list.some((a) => a.length > DRAFT_LIMITS.address))
+  ) {
+    return "too-large"
   }
   return { site: "gmail", from: read.from, to: read.to, cc: read.cc, bcc: read.bcc, subject: read.subject, body: read.body }
 }
 
 /**
- * The Gmail draft whose compose this element is the Send of, hashed, or why
- * there's none. Null off Gmail (judged by the tab here and by the frame's own
- * URL in the page). Without a draft the user gets the plain confirmation.
+ * The Gmail draft whose compose this element is the Send (or Send &
+ * Archive) of, hashed, or why there's none. Null off Gmail (judged by the tab
+ * here and by the frame's own URL in the page). Without a draft the user
+ * presses Send themselves: there's nothing to approve.
  */
 export async function readDraft(tabId: number, ref: string, frameId: number, url: string): Promise<DraftOutcome | null> {
   if (!isGmailUrl(url)) return null
@@ -94,7 +110,7 @@ export async function readDraft(tabId: number, ref: string, frameId: number, url
   }
   if (result && "skipped" in result) return skipped(reasonOf(result.skipped))
   const draft = draftShape(result?.draft)
-  if (!draft) return skipped("bad-shape")
+  if (typeof draft === "string") return skipped(draft)
   return { draft: { ...draft, hash: await draftHash(draft) } }
 }
 
