@@ -30,7 +30,7 @@ Copy the listing text and the Privacy practices answers from [`store-listing.md`
 - Page data (URL, title, visible text and structure, and a screenshot when a page has no readable text) goes to Collabute only during a task the user asked for.
 - Flow presses send, submit, buy or delete controls only after the user's OK in Collabute (notch, voice or chat). A Gmail send is pressed only if the draft still matches the one the user was shown.
 - When Flow is about to send a Gmail email, the extension reads the draft (from, to, cc, bcc, subject and body, with link targets) and sends it to Collabute to show the user. That's why **Personal communications** is declared.
-- Gmail's Schedule send, and any Gmail email the extension can't read in full (attachment, hidden or trimmed content, unconfirmed recipients, over the size limits, and so on), are handed to the user to press. Flow never presses them.
+- Gmail's Schedule send, the buttons of any Gmail dialog opened while an email is being written ("Send without a subject?", Insert link and the like), any compose button the extension doesn't recognize, and any Gmail email the extension can't read in full (attachment, hidden or trimmed content, unconfirmed recipients, over the size limits, and so on), are handed to the user to press. Flow never presses them.
 - Passwords, payment and ID fields are refused in code.
 - No remote code. The device credential is stored locally and can be revoked.
 - The privacy policy URL is `https://collabute.ai/privacy-policy`.
@@ -40,7 +40,7 @@ Include a current screenshot and the 128 px icon.
 ## Rollout order for this release
 
 1. **meeting-service** forwards `approvedDraftHash` on every Chrome approval and shows the draft. Already live.
-2. **Collabute desktop 2027.16.0**, which shows the email for approval. Already released.
+2. **Collabute desktop 2027.16.0**, which shows the email for approval (the Letter). Already published. The desktop's version is set at release from the update feed, so its `package.json` doesn't show 2027.16.0; check the published version in the update feed instead. The Letter for a draft with an empty subject or with Cc recipients only, and the Letter's localized text, need the next desktop release.
 3. **This extension**: submit the package and wait for review. Don't announce anything before the item is approved.
 
 Older extension versions (0.5.4 and earlier) don't flag a non-English Gmail Send as needing approval. Chrome updates installed copies within a few hours of approval. After approval, check in the dashboard that the new version is live.
@@ -49,13 +49,17 @@ What this release changes on the server's side, with no server change needed:
 
 - A Gmail Send with a readable draft pauses with `draft` (and its hash), as before.
 - A Gmail Send whose draft can't be read no longer pauses for a plain confirmation. The click fails with `SUBMIT_REQUIRES_USER`, and the message carries the content-free reason code as `(reason: <code>)`, for example `(reason: attachment)`, `(reason: too-large)` or `(reason: schedule-send)`. The server's existing hint tells Flow to hand it to the user. The server can parse the code if it wants to say why.
+- Two more codes come from Gmail controls rather than the draft, with the same `SUBMIT_REQUIRES_USER` hand-off:
+  - `(reason: gmail-dialog)`: a button in a Gmail dialog opened while an email is being written, such as "Send without a subject?" ("OK" / "Send anyway"), the Schedule send dialog's times, or Insert link. Which dialog it is can't be told reliably, so none of their buttons is pressed. `browserFill` refuses its checkboxes and radios the same way.
+  - `(reason: gmail-unknown-control)`: a button inside a compose that is neither Gmail's known Send / Send & Archive nor a known safe control (recipient fields, body, formatting toolbar, attach/insert icons, close/minimize/full screen, Discard). This is how a Send is caught if Gmail renames its hooks, in any language.
+- No click starts after its call has answered `TIMEOUT`: the deadline is checked in the service worker and again in the page, right before the press.
 
 ## Manual check in real Gmail
 
 Use a clean Chrome profile with the store build (or the uploaded package loaded unpacked), paired to production, on a test Google account. Flow in Chrome shouldn't log any email content. The DevTools console of the service worker shows `[Flow] Gmail draft not shown: <reason>` when a draft can't be read.
 
 1. **New email:** ask Flow to write and send an email. The approval shows from, to, cc, subject and body as typed. Approve it, and it's sent once.
-2. **Reply:** reply in a thread (inline reply). The approval shows the reply's recipients and body. Approve it, and it's sent in the thread.
+2. **Reply:** reply in a thread (inline reply). The approval shows the reply's recipients and body. Approve it, and it's sent in the thread. If Gmail shows the trimmed-content toggle (the "…" for the quoted thread), expect a hand-off instead, with the console showing `hidden-content`: the quoted text would be sent without being shown.
 3. **Changed after approval:** while the approval is showing, edit the body in Gmail, then approve. Nothing is sent, and Flow asks again with the new text.
 4. **Link:** a body with a link whose text differs from its target shows `text <https://target>`.
 5. **Attachment:** attach a file. Flow doesn't ask "Send?". It tells the user to press Send themselves, and the console shows `attachment`.
@@ -63,8 +67,10 @@ Use a clean Chrome profile with the store build (or the uploaded package loaded 
 7. **Another alias:** with several From addresses, pick a non-default one. The approval shows that From.
 8. **Localized UI:** switch Gmail to German, and to one right-to-left language (Persian or Arabic). Send still pauses with the draft, and nothing is sent without approval.
 9. **Send & Archive** (Settings → "Send & Archive" button on, in a reply): Flow's click on it pauses with the draft and sends only that draft.
-10. **Schedule send:** ask Flow to schedule an email. It never presses the arrow beside Send, "Schedule send", or a preset such as "Tomorrow morning" or "Pick date & time". It hands them to the user.
-11. **Other sites:** a submit on a non-Gmail site still pauses for the plain confirmation, and it's pressed after the OK.
-12. **Disconnect:** disconnecting in Collabute revokes the device credential. Flow can't act afterwards.
+10. **Schedule send:** ask Flow to schedule an email. It never presses the arrow beside Send, "Schedule send", or a preset such as "Tomorrow morning" or "Pick date & time". It hands them to the user: `schedule-send` for the arrow and menu item, `gmail-dialog` for the dialog's presets.
+11. **Empty subject:** ask Flow to send an email with no subject. If Gmail asks "Send without a subject?", Flow hands it to the user (`gmail-dialog`) and doesn't press "OK".
+12. **Compose controls:** Flow can still use the formatting toolbar, attach and insert icons, Discard and close/minimize. If one of them is handed off with `gmail-unknown-control`, record which: its Gmail hook is missing from the safe list.
+13. **Other sites:** a submit on a non-Gmail site still pauses for the plain confirmation, and it's pressed after the OK.
+14. **Disconnect:** disconnecting in Collabute revokes the device credential. Flow can't act afterwards.
 
 Record the console reason codes you saw. They show which Gmail checks hold on the real UI.

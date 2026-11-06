@@ -543,14 +543,14 @@ export function collabutePageScript(op: PageOp, arg: any): any {
         out.buttonType = buttonType(el);
         out.isFormDefault = out.buttonType === "submit" && isFormDefault(el);
       }
-      if (sendControl(el)) out.gmailSend = true;
-      // [store review] Schedule send: Flow hands it to the user, never presses it.
-      if (scheduleControl(el)) out.gmailSchedule = true;
+      gmailFlags(out, [el], kind);
       return out;
     }
 
     if (kind === "radio") {
       const members = radioMembers(el).filter((m) => !isDisabled(m));
+      // [pre-release review] A radio's options are clicked too (browserFill).
+      gmailFlags(out, [el, ...members], kind);
       out.labels = groupLabels(el, members);
       out.options = members.map(radioOptionLabel).filter(Boolean).slice(0, 50);
       out.value = valueOf(el, kind);
@@ -567,8 +567,11 @@ export function collabutePageScript(op: PageOp, arg: any): any {
         .filter(Boolean)
         .slice(0, 80);
     }
-    if (kind === "checkbox") out.checked = checkboxChecked(el);
-    else out.value = cap(valueOf(el, kind), 500);
+    if (kind === "checkbox") {
+      out.checked = checkboxChecked(el);
+      // [pre-release review] browserFill clicks checkboxes too.
+      gmailFlags(out, [el], kind);
+    } else out.value = cap(valueOf(el, kind), 500);
     const max = (el as HTMLInputElement).maxLength;
     if (typeof max === "number" && max > 0) out.maxLength = max;
     return out;
@@ -925,20 +928,32 @@ export function collabutePageScript(op: PageOp, arg: any): any {
   // renames them, what they guard goes unnoticed:
   //   attachment  [name=attach], .dL (and any img in the body)
   //   trimmed     .ajR, the "show trimmed content" toggle of a quoted reply
-  //   schedule    the dialog Gmail opens from "Schedule send" (presets such
-  //   dialog      as "Tomorrow morning", "Pick date & time"). No hook is
-  //               known, so it's matched loosely: see scheduleDialog below.
+  //   compose     any Gmail dialog opened while a compose is open: the
+  //   dialog      schedule dialog (presets such as "Tomorrow morning", "Pick
+  //               date & time"), "Send without a subject?", "Send anyway",
+  //               Insert link. No hook is known, so it's matched loosely:
+  //               see composeDialog below.
+  //   safe        a compose's controls Flow may press without a pause
+  //   controls    (composeSafe): recipients (.GS), the body (.Ap), the
+  //               formatting toolbar ([command], .J-Z-I, .J-Z-M-I), the
+  //               bottom bar's attach/insert icons (.aaA, .wG), the title
+  //               bar's close/minimize/full screen (.Hm, img.Ha/.Hl/.Hq),
+  //               Discard (.og). A miss only means a hand-off: any other
+  //               button in a compose is the user's (gmail-unknown-control),
+  //               so a renamed Send in any language isn't pressed unasked.
   // Anything unsure is no draft. Flow in Chrome then hands the press to the
   // user (they press Send in Gmail); it never asks a plain "Send?".
   // The reason (DraftSkipReason) names a check, never an address or any text.
   //
-  // Send controls (sendControl): send, Send & Archive ([role=button].Uo) and
-  // every schedule control (scheduleControl) are submit-like whatever their
-  // label says, since the label is localized ("Senden", "ارسال", "送信") and
-  // SUBMIT_TEXT only knows English. describe() reports them as gmailSend,
-  // and schedule controls also as gmailSchedule, which Flow never presses
-  // (it hands them to the user). A missed hook here means a click without
-  // approval, so these are matched loosely (anywhere on the page).
+  // Send controls (sendControl): send, Send & Archive ([role=button].Uo),
+  // every schedule control (scheduleControl) and every compose dialog's
+  // control (composeDialog) are submit-like whatever their label says, since
+  // the label is localized ("Senden", "ارسال", "送信") and SUBMIT_TEXT only
+  // knows English. describe() reports them as gmailSend; schedule controls
+  // also as gmailSchedule and dialog controls as gmailDialog, which Flow
+  // never presses (it hands them to the user). A missed hook here means a
+  // click without approval, so these are matched loosely (anywhere on the
+  // page), and any other compose button is gmailUnknownControl.
   const GMAIL = {
     composeRoot: "[role=dialog], div[role=region]",
     send: ".IZ .Up div > div[role=button]:not(.Uo):not([aria-haspopup=true])",
@@ -967,27 +982,49 @@ export function collabutePageScript(op: PageOp, arg: any): any {
     dialog: "[role=dialog], [role=alertdialog]",
     // Every chip or token a recipient area can hold, read or not.
     recipientToken: "[role=option], .vR, [data-hovercard-id]",
+    // [pre-release review] Areas, and controls, of a compose that never send.
+    composeSafeArea: ".GS, .Ap, .Hm",
+    composeSafe: "[command], .J-Z-I, .J-Z-M-I, .aaA, .wG, img.Ha, img.Hl, img.Hq, .og",
   };
   const isGmail = (): boolean => location.protocol === "https:" && location.hostname === "mail.google.com";
-  // [store review] The schedule dialog (presets, "Pick date & time", its
-  // own "Schedule send"). Its markup isn't known, so: any Gmail dialog that
-  // isn't a compose (no form, no send toolbar), while a compose is open
-  // somewhere on the page (the dialog only opens from one). That also
-  // catches other dialogs opened while composing (insert link, discard?):
-  // they're handed to the user too. More caution, never less.
-  const scheduleDialog = (el: Element): boolean => {
+  // [store review] A dialog opened while composing: the schedule dialog
+  // (presets, "Pick date & time", its own "Schedule send"), "Send without
+  // a subject?" ("Send anyway"), Insert link. Their markup isn't known, so:
+  // any Gmail dialog that isn't a compose (no form, no send toolbar), while
+  // a compose is open somewhere on the page. [pre-release review] Reported
+  // as its own flag (gmailDialog), not as Schedule send: which dialog it is
+  // can't be told. Flow hands its buttons to the user: one could send.
+  const composeDialog = (el: Element): boolean => {
+    if (!isGmail()) return false;
     const dialog = el.closest(GMAIL.dialog);
     if (!dialog || dialog.querySelector("form") || dialog.querySelector(".IZ .Up")) return false;
     if (dialog.closest("form") || dialog.closest(".IZ")) return false;
     return Boolean(el.ownerDocument.querySelector(".IZ .Up"));
   };
-  // [store review] Schedule send in any form: the arrow beside Send, its
-  // menu item, and the dialog's choices. Flow never presses these.
+  // [store review] Schedule send: the arrow beside Send and its menu item.
+  // Flow never presses these.
   const scheduleControl = (el: Element): boolean =>
-    isGmail() && (el.matches([GMAIL.moreSend, GMAIL.scheduleSend].join(", ")) || scheduleDialog(el));
-  // One of Gmail's own send controls (see above), on Gmail only.
+    isGmail() && el.matches([GMAIL.moreSend, GMAIL.scheduleSend].join(", "));
+  // One of Gmail's own send controls (see above), or a compose dialog's
+  // button, on Gmail only.
   const sendControl = (el: Element): boolean =>
-    isGmail() && (el.matches([GMAIL.send, GMAIL.sendAndArchive].join(", ")) || scheduleControl(el));
+    isGmail() && (el.matches([GMAIL.send, GMAIL.sendAndArchive].join(", ")) || scheduleControl(el) || composeDialog(el));
+  // [pre-release review] A button inside a compose that's neither a send
+  // control nor a known safe one (see "safe controls" above): if Gmail
+  // renames its hooks, Send in any language lands here, so it's the user's.
+  const unknownComposeControl = (el: Element): boolean => {
+    if (!isGmail() || sendControl(el) || !composeRoot(el)) return false;
+    return !el.closest(GMAIL.composeSafeArea) && !el.closest(GMAIL.composeSafe);
+  };
+  // describe()'s Gmail flags for a control and, for a radio group, its
+  // options: any one flagged flags the element.
+  const gmailFlags = (out: any, targets: Element[], kind: Kind) => {
+    if (targets.some(sendControl)) out.gmailSend = true;
+    // [store review] Schedule send: Flow hands it to the user, never presses it.
+    if (targets.some(scheduleControl)) out.gmailSchedule = true;
+    if (targets.some(composeDialog)) out.gmailDialog = true;
+    if (kind === "button" && !out.gmailSend && targets.some(unknownComposeControl)) out.gmailUnknownControl = true;
+  };
   type DraftSkip = BrowserDraftSkipReason;
   type DraftRead = { site: "gmail"; from: string; to: string[]; cc: string[]; bcc: string[]; subject: string; body: string };
   class Skip {
@@ -1111,10 +1148,12 @@ export function collabutePageScript(op: PageOp, arg: any): any {
   // field read: a row we couldn't place (a renamed Bcc row, a new UI) would
   // otherwise hide its recipients from the card while Gmail sends to them.
   // A token inside a chip (its address span) counts as that chip.
+  // [pre-release review] A token in the collapsed summary (cover, "To:
+  // Alice, Bob") isn't a chip: checkCover holds it to the chips instead.
   const checkAllChipsRead = (root: Element, body: Element, seen: Set<Element>) => {
     for (const section of recipientSections(root, body)) {
       for (const token of Array.from(section.querySelectorAll(GMAIL.recipientToken))) {
-        if (body.contains(token)) continue;
+        if (body.contains(token) || token.closest(GMAIL.cover)) continue;
         const chip = token.closest(`${GMAIL.chip}, ${GMAIL.oldChip}`) ?? token;
         if (!seen.has(chip)) throw new Skip("recipient-row");
       }
@@ -1271,6 +1310,9 @@ export function collabutePageScript(op: PageOp, arg: any): any {
   };
   // The string the hash is taken of, and pressIfDraft compares.
   const draftJson = (d: DraftRead): string => JSON.stringify([d.from, d.to, d.cc, d.bcc, d.subject, d.body]);
+  // [pre-release review] arg.deadline (epoch ms): the caller's time is up,
+  // and a press now would come after it answered TIMEOUT. None: no limit.
+  const pastDeadline = (a: any): boolean => typeof a?.deadline === "number" && Date.now() >= a.deadline;
 
   collectDocs(document, 0);
   initRefs();
@@ -1376,6 +1418,7 @@ export function collabutePageScript(op: PageOp, arg: any): any {
     case "domClick": {
       const el = findRef(String(arg?.ref ?? "")) as HTMLElement | null;
       if (!el) return { ok: false };
+      if (pastDeadline(arg)) return { ok: false, timedOut: true };
       let clickable: HTMLElement = el;
       if (kindOf(el) === "radio") {
         const members = radioMembers(el).filter((m) => !isDisabled(m));
@@ -1383,6 +1426,7 @@ export function collabutePageScript(op: PageOp, arg: any): any {
         if (index < 0) return { ok: false };
         clickable = members[index] as HTMLElement;
       }
+      if (pastDeadline(arg)) return { ok: false, timedOut: true };
       pressLikeAUser(clickable);
       return { ok: true };
     }
@@ -1501,9 +1545,14 @@ export function collabutePageScript(op: PageOp, arg: any): any {
       // of the approved read, link targets included). Nothing can run
       // between the compare and the click.
       const el = findRef(String(arg?.ref ?? ""));
+      // [pre-release review] Never Schedule send or a dialog's button,
+      // whatever the send selectors match.
+      if (el && (scheduleControl(el) || composeDialog(el))) return { pressed: false, skipped: "not-send" };
       const read = gmailDraft(el);
       if ("skipped" in read) return { pressed: false, skipped: read.skipped };
       if (draftJson(read.draft) !== String(arg?.expected ?? "")) return { pressed: false, skipped: "changed" };
+      // [pre-release review] Checked last, right before the press.
+      if (pastDeadline(arg)) return { pressed: false, timedOut: true };
       pressLikeAUser(el as HTMLElement);
       return { pressed: true };
     }

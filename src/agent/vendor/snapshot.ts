@@ -57,10 +57,19 @@ export interface RawElement {
   // whatever the label's language (page script, sendControl). Flow in Chrome
   // asks for approval on it.
   gmailSend?: boolean;
-  // [store review] Gmail's Schedule send in any form (the arrow beside Send,
-  // its menu item, the schedule dialog's choices), also gmailSend. Flow in
-  // Chrome never presses it: it hands it to the user.
+  // [store review] Gmail's Schedule send (the arrow beside Send, its menu
+  // item), also gmailSend. Flow in Chrome never presses it: it hands it to
+  // the user.
   gmailSchedule?: boolean;
+  // [pre-release review] A control in a Gmail dialog opened while composing
+  // (the schedule dialog, "Send without a subject?", Insert link), also
+  // gmailSend. Flow in Chrome hands it to the user: one could send.
+  gmailDialog?: boolean;
+  // [pre-release review] A button inside a Gmail compose that is neither a
+  // send control nor a known safe one (fields, formatting, attach/insert,
+  // close/minimize, Discard): a renamed Send in any language. Flow in Chrome
+  // hands it to the user.
+  gmailUnknownControl?: boolean;
 }
 
 export interface RawSnapshot {

@@ -1,7 +1,15 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import test from "node:test"
-import { bundle as bundleSource, DRAFT_A, gmailWindow, runInWindow } from "./gmail-fixtures.mjs"
+import {
+  bundle as bundleSource,
+  clicksOn,
+  DRAFT_A,
+  gmailWindow,
+  NO_SUBJECT_DIALOG,
+  renamedHooks,
+  runInWindow,
+} from "./gmail-fixtures.mjs"
 
 // The real executor, bundled, driven through a stand-in `chrome`: each page
 // op the executor runs is answered from `page` below, and recorded. With
@@ -212,7 +220,11 @@ test("an approval for the same draft re-reads it, then presses it in one page st
   const result = await click(APPROVED)
   assert.equal(result.needsApproval, undefined)
   assert.deepEqual(page.ops, ["describe", "gmailDraft", "pressIfDraft"])
-  assert.deepEqual(page.args[2], { ref: "e41", expected: json(DRAFT) })
+  const { deadline, ...pressArg } = page.args[2]
+  assert.deepEqual(pressArg, { ref: "e41", expected: json(DRAFT) })
+  // The page gets the last moment it may press, in epoch ms, before the call's deadline.
+  assert.equal(typeof deadline, "number")
+  assert.ok(deadline > Date.now() && deadline < Date.now() + 30_000, String(deadline))
   assert.deepEqual(page.pressed, ["e41"])
 })
 
@@ -298,6 +310,100 @@ test("a click whose call timed out never presses afterwards", async () => {
   const late = await attempt(APPROVED, { slow: { op: "gmailDraft", ms: 700 } }, 1)
   assert.equal(late.error.code, "TIMEOUT")
   assert.equal(page.ops.includes("pressIfDraft"), false)
+})
+
+test("a press step that runs late in a busy page never presses after the call answered TIMEOUT", async () => {
+  // The draft read is quick; the page runs the press step itself only after
+  // the call has timed out. The page checks the deadline right before the click.
+  const win = gmailWindow({ composes: [DRAFT_A] })
+  const paused = await click({}, { element: null, ref: "e41", window: win })
+  const seen = clicksOn(win)
+  const approved = { approvedLabel: paused.label, approvedDraftHash: paused.draft.hash }
+  const send = await attempt(approved, { element: null, ref: "e41", window: win, slow: { op: "pressIfDraft", ms: 1_300 } }, 1)
+  assert.equal(send.ok, false)
+  assert.equal(send.error.code, "TIMEOUT")
+  await new Promise((resolve) => setTimeout(resolve, 600))
+  assert.equal(page.ops.includes("pressIfDraft"), true)
+  assert.deepEqual(seen, [])
+  // An ordinary click whose domClick step runs late: likewise nothing.
+  const other = await attempt({}, { element: null, ref: "e413", window: win, slow: { op: "domClick", ms: 1_300 } }, 1)
+  assert.equal(other.error.code, "TIMEOUT")
+  await new Promise((resolve) => setTimeout(resolve, 600))
+  assert.equal(page.ops.includes("domClick"), true)
+  assert.deepEqual(seen, [])
+  // In time, the same press goes through.
+  const sent = await click(approved, { element: null, ref: "e41", window: win })
+  assert.equal(sent.needsApproval, undefined)
+  assert.deepEqual(seen, ["e41"])
+})
+
+test("an unknown button in a Gmail compose is handed to the user, approved or not", async () => {
+  const element = { ref: "e41", kind: "button", tag: "div", labels: { text: "Senden", ariaLabel: "Senden" }, visible: true, readOnly: false, gmailUnknownControl: true }
+  await handedOff({}, { element }, "gmail-unknown-control")
+  await handedOff({ approvedLabel: "Senden", approvedDraftHash: sha256(DRAFT) }, { element }, "gmail-unknown-control")
+  assert.deepEqual(page.ops, ["describe"])
+})
+
+test("in the page: a German \"Senden\" without Gmail's hooks is handed off; Discard still clicks", async () => {
+  const win = renamedHooks()
+  const seen = clicksOn(win)
+  for (const ref of ["e41", "e411", "e412"]) {
+    const error = await handedOff({}, { element: null, ref, window: win }, "gmail-unknown-control")
+    assert.match(error.message, /doesn't recognize/)
+  }
+  assert.deepEqual(seen, [])
+  const discard = await click({}, { element: null, ref: "e413", window: win })
+  assert.equal(discard.needsApproval, undefined)
+  assert.deepEqual(seen, ["e413"])
+})
+
+test("a Gmail dialog that isn't Schedule send is handed off as gmail-dialog, with its own message", async () => {
+  const element = { ref: "e84", kind: "button", tag: "button", labels: { text: "Send anyway" }, visible: true, readOnly: false, gmailSend: true, gmailDialog: true }
+  const error = await handedOff({}, { element }, "gmail-dialog")
+  assert.doesNotMatch(error.message, /never presses Gmail's Schedule send/)
+  assert.match(error.message, /dialog/)
+  await handedOff({ approvedLabel: "Send anyway", approvedDraftHash: sha256(DRAFT) }, { element }, "gmail-dialog")
+  // In the page: "Send without a subject?"'s OK.
+  const win = gmailWindow({ composes: [DRAFT_A], extra: NO_SUBJECT_DIALOG })
+  const seen = clicksOn(win)
+  await handedOff({}, { element: null, ref: "e84", window: win }, "gmail-dialog")
+  assert.deepEqual(seen, [])
+})
+
+async function fill(fields, setup = {}) {
+  Object.assign(page, FRESH, { ops: [], args: [], pressed: [] }, setup)
+  const outcome = await executor.execute({ callId: "c2", toolCallId: "t2", name: "browserFill", arguments: { tabId: "t7", fields }, timeoutMs: 30_000 })
+  assert.equal(outcome.ok, true, JSON.stringify(outcome))
+  return outcome.result
+}
+
+test("browserFill's radio and checkbox clicks run the same Gmail guard first", async () => {
+  const box = (extra) => ({ ref: "e86", kind: "checkbox", tag: "div", labels: { text: "Don't ask again" }, checked: false, visible: true, readOnly: false, ...extra })
+  for (const [element, reason] of [
+    [box({ gmailSend: true, gmailDialog: true }), "gmail-dialog"],
+    [{ ...box({ gmailSend: true, gmailSchedule: true }), kind: "radio", options: ["Tomorrow morning"] }, "schedule-send"],
+  ]) {
+    const result = await fill([{ ref: "e86", value: element.kind === "radio" ? "Tomorrow morning" : "true" }], { element })
+    assert.deepEqual(result.filled, [])
+    assert.match(result.refused[0].reason, new RegExp(`\\(reason: ${reason}\\)`))
+    assert.equal(page.ops.includes("domClick"), false)
+  }
+  // A send control as a checkbox: refused too (a fill never pauses for an OK).
+  const send = await fill([{ ref: "e86", value: "true" }], { element: box({ gmailSend: true }) })
+  assert.equal(send.refused.length, 1)
+  assert.equal(page.ops.includes("domClick"), false)
+  // An ordinary checkbox clicks, with the deadline.
+  const plain = await fill([{ ref: "e86", value: "true" }], { element: box({}) })
+  assert.deepEqual(plain.filled, [{ ref: "e86", label: plain.filled[0]?.label, value: "true" }])
+  const at = page.ops.indexOf("domClick")
+  assert.ok(at >= 0)
+  assert.equal(typeof page.args[at].deadline, "number")
+  // In the page: the "Send without a subject?" dialog's checkbox.
+  const win = gmailWindow({ composes: [DRAFT_A], extra: NO_SUBJECT_DIALOG })
+  const seen = clicksOn(win)
+  const inPage = await fill([{ ref: "e86", value: "true" }], { element: null, window: win })
+  assert.match(inPage.refused[0]?.reason ?? "", /\(reason: gmail-dialog\)/)
+  assert.deepEqual(seen, [])
 })
 
 // Gmail's Send is found by Gmail's hooks in the page (gmailSend, see the

@@ -60,8 +60,20 @@ const PRESS_MARGIN_MS = 500
 /** English "Send", so Gmail's Send still counts as one if its hooks change. */
 const SEND_WORD = /\bsend\b/i
 
-/** Why Flow hands a Gmail send control to the user: a draft check, or Schedule send. */
-type HandOffReason = BrowserDraftSkipReason | "schedule-send"
+/**
+ * Why Flow hands a Gmail control to the user: a draft check, Schedule send,
+ * a button in a dialog opened while composing, or a compose button it
+ * doesn't know (a renamed Send, in any language).
+ */
+type HandOffReason = BrowserDraftSkipReason | "schedule-send" | "gmail-dialog" | "gmail-unknown-control"
+
+const HAND_OFF_WHAT: Partial<Record<HandOffReason, string>> = {
+  "schedule-send": "Flow never presses Gmail's Schedule send",
+  "gmail-dialog":
+    "Flow doesn't press buttons in a Gmail dialog opened while an email is being written (such as \"Send without a subject?\", Schedule send's times or Insert link): one of them could send it",
+  "gmail-unknown-control":
+    "Flow doesn't press a button in a Gmail compose that it doesn't recognize: it could be Send under another name or in another language",
+}
 
 /**
  * The user presses it, not Flow: SUBMIT_REQUIRES_USER, whose hint tells the
@@ -71,20 +83,39 @@ type HandOffReason = BrowserDraftSkipReason | "schedule-send"
  */
 function userPresses(reason: HandOffReason): ClientToolError {
   const what =
-    reason === "schedule-send"
-      ? "Flow never presses Gmail's Schedule send"
-      : "Flow doesn't press this Gmail send button: the email couldn't be read to show the user first"
+    HAND_OFF_WHAT[reason] ??
+    "Flow doesn't press this Gmail send button: the email couldn't be read to show the user first"
   return new ClientToolError(
     "SUBMIT_REQUIRES_USER",
     `${what} (reason: ${reason}). Ask the user to press it themselves in Gmail; browserWaitForUser shows them the tab.`,
   )
 }
 
+/**
+ * Gmail controls the page flagged as never Flow's to press, whatever the
+ * user approved: Schedule send, a compose dialog's buttons, and compose
+ * buttons that are neither a known send control nor a known safe one.
+ * Send and Send & Archive (gmailSend alone) go through the draft check.
+ */
+function gmailHandOff(element: DescribedElement): HandOffReason | null {
+  if (element.gmailSchedule === true) return "schedule-send"
+  if (element.gmailDialog === true) return "gmail-dialog"
+  if (element.gmailUnknownControl === true) return "gmail-unknown-control"
+  return null
+}
+
+const outOfTime = () => new ClientToolError("TIMEOUT", "Out of time before the click; nothing was pressed.")
+
+/**
+ * The last moment a press may start. The service worker checks it before
+ * asking the page (beforePress), and the page checks it again right before
+ * the click, since a busy page can run the step after the call answered.
+ */
+const pressBy = (deadline: number) => deadline - PRESS_MARGIN_MS
+
 /** Throws instead of pressing once the call is (nearly) out of time. */
 function beforePress(deadline: number): void {
-  if (Date.now() >= deadline - PRESS_MARGIN_MS) {
-    throw new ClientToolError("TIMEOUT", "Out of time before the click; nothing was pressed.")
-  }
+  if (Date.now() >= pressBy(deadline)) throw outOfTime()
 }
 
 interface UserStep {
@@ -240,7 +271,7 @@ export class ChromeExecutor {
       case "browserWaitForUser":
         return this.waitForUser(args, deadline)
       case "browserFill":
-        return this.fill(args)
+        return this.fill(args, deadline)
       default:
         throw new ClientToolError("INTERNAL", `Unknown browser tool: ${String(call.name)}`)
     }
@@ -367,7 +398,10 @@ export class ChromeExecutor {
    * pressed only if the compose still holds exactly it (pressIfDraft). If
    * the email can't be read, for any reason, there's no pause: the user
    * presses Send themselves (SUBMIT_REQUIRES_USER with the reason code).
-   * Schedule send, in any form, is always the user's.
+   * Schedule send, a dialog's buttons while composing, and any compose
+   * button that's neither a known send nor a known safe control are always
+   * the user's. No press starts after the call's deadline: the page checks
+   * it again right before the click.
    */
   private async click(args: Record<string, unknown>, deadline: number) {
     const agentRef = stringArg(args, "ref")
@@ -387,9 +421,11 @@ export class ChromeExecutor {
     }
     const analyzed = analyzeElement(element)
     const label = analyzed.label || agentRef
-    // Schedule send (the arrow beside Send, its menu item, the schedule
-    // dialog's choices), found by Gmail's hooks in any language: never Flow's.
-    if (element.gmailSchedule === true) throw userPresses("schedule-send")
+    // Schedule send (the arrow beside Send, its menu item), a dialog opened
+    // while composing, and compose buttons that aren't a known send or safe
+    // control, found by Gmail's hooks in any language: never Flow's.
+    const handOff = gmailHandOff(element)
+    if (handOff) throw userPresses(handOff)
     // Gmail's Send and Send & Archive, found by Gmail's hooks (gmailSend)
     // whatever language their label is in, or, on Gmail, anything submit-like
     // labelled "Send" in case those hooks change.
@@ -420,7 +456,8 @@ export class ChromeExecutor {
       if (approvedLabel !== label || read.draft.hash !== approvedDraftHash) return pause(read)
       await trackActivity(tabId, frameId)
       beforePress(deadline)
-      const press = await pressIfDraft(tabId, ref, frameId, read.draft)
+      const press = await pressIfDraft(tabId, ref, frameId, read.draft, pressBy(deadline))
+      if ("timedOut" in press) throw outOfTime()
       if (!press.pressed) {
         const now = await readDraft(tabId, ref, frameId, before)
         if (now && "draft" in now) return pause(now)
@@ -438,7 +475,13 @@ export class ChromeExecutor {
       }
       await trackActivity(tabId, frameId)
       beforePress(deadline)
-      const { ok } = await runPageOp<{ ok: boolean }>(tabId, "domClick", { ref }, frameId)
+      const { ok, timedOut } = await runPageOp<{ ok: boolean; timedOut?: boolean }>(
+        tabId,
+        "domClick",
+        { ref, deadline: pressBy(deadline) },
+        frameId,
+      )
+      if (timedOut) throw outOfTime()
       if (!ok) throw new ClientToolError("REF_NOT_FOUND", `Element ${agentRef} is not on the page. Take a new snapshot.`)
     }
     await waitForSettle(tabId, Math.max(0, Math.min(15_000, deadline - Date.now() - 1_000)), frameId)
@@ -459,9 +502,10 @@ export class ChromeExecutor {
    * Types into fields of a Flow tab: text boxes (rich editors too), selects,
    * radios, checkboxes. No review step here: typing commits nothing, and the
    * click that sends it waits for the user's OK. Passwords, payment and ID
-   * fields are refused.
+   * fields are refused, and so are radios and checkboxes browserClick would
+   * pause on or hand to the user (fillClickRefusal).
    */
-  private async fill(args: Record<string, unknown>) {
+  private async fill(args: Record<string, unknown>, deadline: number) {
     const tabId = await this.resolveTab(args)
     if (!(await isFlowTab(tabId))) {
       throw new ClientToolError(
@@ -483,14 +527,16 @@ export class ChromeExecutor {
       const [element] = await runPageOp<(DescribedElement | null)[]>(tabId, "describe", { refs: [ref] }, frameId)
       const label = element ? analyzeElement(element).label || field.ref : field.ref
       const refusal = refusalFor(element)
-      if (refusal) {
-        result.refused.push({ ref: field.ref, label, reason: refusal })
+      const guard = refusal ?? fillClickRefusal(element as DescribedElement)
+      if (guard) {
+        result.refused.push({ ref: field.ref, label, reason: guard })
         continue
       }
       try {
-        const value = await writeField(tabId, frameId, ref, element as DescribedElement, field.value)
+        const value = await writeField(tabId, frameId, ref, element as DescribedElement, field.value, deadline)
         result.filled.push({ ref: field.ref, label, value })
       } catch (error) {
+        if (error instanceof ClientToolError && error.code === "TIMEOUT") throw error
         result.refused.push({
           ref: field.ref,
           label,
@@ -597,6 +643,21 @@ function refusalFor(element: DescribedElement | null | undefined): string | null
   return null
 }
 
+/**
+ * browserFill clicks radios and checkboxes (domClick): the same Gmail guard
+ * as browserClick first, and nothing submit-like, since a fill never pauses
+ * for the user's OK. Null when the click may go ahead.
+ */
+function fillClickRefusal(element: DescribedElement): string | null {
+  if (element.kind !== "radio" && element.kind !== "checkbox") return null
+  const handOff = gmailHandOff(element)
+  if (handOff) return userPresses(handOff).message
+  if (element.gmailSend === true || analyzeElement(element).submitLike) {
+    return "This option could send or submit: use browserClick, which asks the user first."
+  }
+  return null
+}
+
 function parseFillFields(value: unknown): { ref: string; value: string }[] {
   if (!Array.isArray(value)) return []
   const byRef = new Map<string, { ref: string; value: string }>()
@@ -617,7 +678,14 @@ async function writeField(
   ref: string,
   element: DescribedElement,
   value: string,
+  deadline: number,
 ): Promise<string> {
+  const click = async (option?: string) => {
+    const arg = { ref, deadline: pressBy(deadline), ...(option === undefined ? {} : { option }) }
+    const result = await runPageOp<{ ok: boolean; timedOut?: boolean }>(tabId, "domClick", arg, frameId)
+    if (result?.timedOut) throw outOfTime()
+    return Boolean(result?.ok)
+  }
   if (element.kind === "select") {
     const set = await runPageOp<{ optionFound?: boolean; value?: string; options?: string[] }>(
       tabId,
@@ -629,14 +697,13 @@ async function writeField(
     return set.value ?? value
   }
   if (element.kind === "radio") {
-    const { ok } = await runPageOp<{ ok: boolean }>(tabId, "domClick", { ref, option: value }, frameId)
-    if (!ok) throw new Error(`no option "${value}"`)
+    if (!(await click(value))) throw new Error(`no option "${value}"`)
     return value
   }
   if (element.kind === "checkbox") {
     const want = parseCheckboxValue(value)
     if (want === null) throw new Error(`expected "true" or "false", got "${value}"`)
-    if (Boolean(element.checked) !== want) await runPageOp(tabId, "domClick", { ref }, frameId)
+    if (Boolean(element.checked) !== want) await click()
     return want ? "true" : "false"
   }
   // Text: focus and select what's there, then type it the way a person's

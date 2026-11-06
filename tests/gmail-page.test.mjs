@@ -9,6 +9,8 @@ import {
   DRAFT_A_READ,
   draftJson,
   gmailWindow,
+  NO_SUBJECT_DIALOG,
+  renamedHooks,
   runInWindow,
   SCHEDULE_DIALOG,
 } from "./gmail-fixtures.mjs"
@@ -55,17 +57,21 @@ test("Schedule send: the arrow and its menu item are flagged, and never read as 
   }
 })
 
-test("Schedule send: the dialog's presets count as send-like, whatever their language", () => {
+test("a dialog opened while composing (the schedule dialog's presets) counts as send-like, whatever its language", () => {
   const dialog = SCHEDULE_DIALOG.replace("Tomorrow morning", "Morgen früh").replace("Pick date &amp; time", "Datum und Uhrzeit auswählen")
   const win = gmailWindow({ composes: [DRAFT_A], extra: dialog })
   for (const ref of ["e81", "e82", "e83"]) {
     const el = describeRef(win, ref)
-    assert.equal(el.gmailSchedule, true, ref)
+    // Which dialog it is can't be told: a dialog, not Schedule send.
+    assert.equal(el.gmailDialog, true, ref)
+    assert.equal(el.gmailSend, true, ref)
+    assert.equal(el.gmailSchedule, undefined, ref)
     assert.equal(analyzeElement(el).submitLike, true, ref)
   }
   // Without an open compose, a dialog is just a dialog.
   const alone = gmailWindow({ extra: dialog })
-  assert.equal(describeRef(alone, "e81").gmailSchedule, undefined)
+  assert.equal(describeRef(alone, "e81").gmailDialog, undefined)
+  assert.equal(describeRef(alone, "e81").gmailSend, undefined)
   // Gmail's other buttons stay as they were.
   assert.equal(describeRef(win, "e413").gmailSend, undefined)
   assert.equal(describeRef(win, "e3").gmailSend, undefined)
@@ -142,4 +148,72 @@ test("off mail.google.com nothing is flagged or read, with the same markup", () 
     assert.equal(el.gmailSchedule, undefined, ref)
   }
   assert.equal(reason(win, "e41"), "not-gmail")
+})
+
+test("\"Send without a subject?\" is a compose dialog, not Schedule send; its checkbox too", () => {
+  const win = gmailWindow({ composes: [DRAFT_A], extra: NO_SUBJECT_DIALOG })
+  for (const ref of ["e84", "e85", "e86"]) {
+    const el = describeRef(win, ref)
+    assert.equal(el.gmailDialog, true, ref)
+    assert.equal(el.gmailSchedule, undefined, ref)
+  }
+})
+
+test("a collapsed recipient summary inside .GS isn't an unread chip; it must still agree with the chips", () => {
+  const cover = (names) =>
+    `<div class="aoD hl">To: ${names.map(([a, n]) => `<span email="${a}" name="${n}" data-hovercard-id="${a}">${n}</span>`).join(", ")}</div>`
+  const withCover = (names) => {
+    const win = one({})
+    win.document.querySelector(".GS .eV > div > div").insertAdjacentHTML("afterbegin", cover(names))
+    return win
+  }
+  const all = [["alice@example.com", "Alice"], ["bob@example.org", "Bob"], ["carol@example.net", "Carol"]]
+  assert.deepEqual(read(withCover(all), "e41"), { draft: DRAFT_A_READ })
+  // A summary that names someone the chips don't hold still fails.
+  assert.equal(reason(withCover([...all.slice(0, 2), ["mallory@evil.example", "M"]]), "e41"), "recipient-count")
+})
+
+test("pressIfDraft and domClick never click once the deadline has passed", () => {
+  const win = one({})
+  const seen = clicksOn(win)
+  const expected = draftJson(DRAFT_A_READ)
+  const past = Date.now() - 1
+  assert.deepEqual(op(win, "pressIfDraft", { ref: "e41", expected, deadline: past }), { pressed: false, timedOut: true })
+  assert.deepEqual(op(win, "domClick", { ref: "e3", deadline: past }), { ok: false, timedOut: true })
+  assert.deepEqual(seen, [])
+  const future = Date.now() + 60_000
+  assert.deepEqual(op(win, "domClick", { ref: "e3", deadline: future }), { ok: true })
+  assert.deepEqual(op(win, "pressIfDraft", { ref: "e41", expected, deadline: future }), { pressed: true })
+  assert.deepEqual(seen, ["e3", "e41"])
+})
+
+test("pressIfDraft refuses a schedule control even when the send selector matches it", () => {
+  // The arrow without aria-haspopup matches the send selector, and with Send
+  // gone it's the compose's only "send": its draft reads. Still never pressed.
+  const win = one({})
+  win.document.querySelector('[data-collabute-ref="e41"]').remove()
+  win.document.querySelector('[data-collabute-ref="e412"]').removeAttribute("aria-haspopup")
+  const seen = clicksOn(win)
+  assert.deepEqual(op(win, "pressIfDraft", { ref: "e412", expected: draftJson(DRAFT_A_READ) }), { pressed: false, skipped: "not-send" })
+  assert.equal(describeRef(win, "e412").gmailSchedule, true)
+  assert.deepEqual(seen, [])
+})
+
+test("with Gmail's hooks renamed, a German \"Senden\" in a compose is an unknown control; safe controls aren't", () => {
+  const win = renamedHooks()
+  for (const ref of ["e41", "e411", "e412"]) {
+    const el = describeRef(win, ref)
+    assert.equal(el.gmailUnknownControl, true, ref)
+    assert.equal(el.gmailSend, undefined, ref)
+  }
+  // Discard, formatting, attach, chips and their remove buttons: safe.
+  for (const ref of ["e413", "e60", "e61"]) assert.equal(describeRef(win, ref).gmailUnknownControl, undefined, ref)
+  const remove = win.document.querySelector(".GS [aria-label=Remove]")
+  remove.setAttribute("data-collabute-ref", "e62")
+  assert.equal(describeRef(win, "e62").gmailUnknownControl, undefined)
+  // Outside a compose, and off Gmail, nothing is flagged.
+  assert.equal(describeRef(win, "e3").gmailUnknownControl, undefined)
+  assert.equal(describeRef(renamedHooks("https://example.com/mail"), "e41").gmailUnknownControl, undefined)
+  // Known Send keeps its own flag, not this one.
+  assert.equal(describeRef(one({}), "e41").gmailUnknownControl, undefined)
 })

@@ -150,6 +150,16 @@ export const SCHEDULE_DIALOG = `
     <button data-collabute-ref="e83">Cancel</button>
   </div>`
 
+// [pre-release review] Another dialog Gmail opens while composing: Send
+// with an empty subject. Not Schedule send, and handed to the user all the same.
+export const NO_SUBJECT_DIALOG = `
+  <div class="Kj-JD" role="alertdialog" aria-label="Send without a subject?">
+    <div role="heading">Send this message without a subject or text in the body?</div>
+    <div role="checkbox" aria-checked="false" tabindex="0" data-collabute-ref="e86">Don't ask again</div>
+    <button data-collabute-ref="e84">OK</button>
+    <button data-collabute-ref="e85">Cancel</button>
+  </div>`
+
 /** A Gmail page (or one at `url`) with these composes; inline ones as a thread's reply. */
 export function gmailWindow({ composes = [], url = "https://mail.google.com/mail/u/0/#inbox", extra = "" } = {}) {
   const win = new Window({ url })
@@ -169,6 +179,25 @@ export function gmailWindow({ composes = [], url = "https://mail.google.com/mail
   // unhidden one counts as visible), and a click goes to the element itself.
   win.Element.prototype.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20 })
   win.document.elementFromPoint = () => null
+  return win
+}
+
+/** DRAFT_A with Gmail's send hooks renamed and a German Send ("Senden"). */
+export const renamedHooks = (url) => {
+  const win = gmailWindow({ composes: [DRAFT_A], url })
+  win.document.querySelector(".IZ .Up").className = "gU Xy"
+  for (const ref of ["e41", "e411"]) {
+    const el = win.document.querySelector(`[data-collabute-ref="${ref}"]`)
+    el.className = "T-I J-J5-Ji Zz"
+    el.textContent = ref === "e41" ? "Senden" : "Senden und archivieren"
+    el.setAttribute("aria-label", el.textContent)
+  }
+  // Safe controls: formatting, attach.
+  win.document.querySelector(".IZ .btC").insertAdjacentHTML(
+    "beforeend",
+    `<td><div class="J-Z-I J-J5-Ji" command="+bold" role="button" aria-label="Fett" data-collabute-ref="e60"></div>
+      <div class="a1 aaA aMZ" role="button" aria-label="Dateien anhängen" data-collabute-ref="e61"></div></td>`,
+  )
   return win
 }
 

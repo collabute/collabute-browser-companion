@@ -114,28 +114,37 @@ export async function readDraft(tabId: number, ref: string, frameId: number, url
   return { draft: { ...draft, hash: await draftHash(draft) } }
 }
 
+export type PressOutcome =
+  | { pressed: true }
+  | { pressed: false; skipped: BrowserDraftSkipReason }
+  | { pressed: false; timedOut: true }
+
 /**
  * Presses Send only if the compose still holds exactly `draft`: the page
  * re-reads it, compares and clicks in one synchronous step, so nothing can
- * change it in between.
+ * change it in between. Nor is it pressed once `pressBy` (epoch ms) has
+ * passed, checked in the page right before the click: a busy page may run
+ * the step after the call has already answered TIMEOUT.
  */
 export async function pressIfDraft(
   tabId: number,
   ref: string,
   frameId: number,
   draft: DraftRead,
-): Promise<{ pressed: true } | { pressed: false; skipped: BrowserDraftSkipReason }> {
-  let result: { pressed?: unknown; skipped?: unknown } | null
+  pressBy: number,
+): Promise<PressOutcome> {
+  let result: { pressed?: unknown; skipped?: unknown; timedOut?: unknown } | null
   try {
-    result = await runPageOp<{ pressed?: unknown; skipped?: unknown } | null>(
+    result = await runPageOp<{ pressed?: unknown; skipped?: unknown; timedOut?: unknown } | null>(
       tabId,
       "pressIfDraft",
-      { ref, expected: draftJson(draft) },
+      { ref, expected: draftJson(draft), deadline: pressBy },
       frameId,
     )
   } catch {
     return { pressed: false, ...skipped("page-error") }
   }
   if (result?.pressed === true) return { pressed: true }
+  if (result?.timedOut === true) return { pressed: false, timedOut: true }
   return { pressed: false, ...skipped(reasonOf(result?.skipped)) }
 }
