@@ -936,15 +936,22 @@ export function collabutePageScript(op: PageOp, arg: any): any {
   //               without the send hooks (a form plus a subject or editor).
   //   safe        a compose's controls Flow may press without a pause
   //   controls    (composeSafe): recipients (.GS), the body (.Ap), the
-  //               formatting toolbar ([command], .J-Z-I, .J-Z-M-I), the
-  //               bottom bar's attach/insert icons (.aaA, .wG), the title
-  //               bar's close/minimize/full screen (.Hm, img.Ha/.Hl/.Hq),
-  //               Discard (.og). A miss only means a hand-off: any other
-  //               button, link, checkbox or radio in a compose is the user's
+  //               formatting toolbar (.J-Z-I, .J-Z-M-I), the bottom bar's
+  //               attach/insert icons (.aaA, .wG), the title bar's
+  //               close/minimize/full screen (.Hm, img.Ha/.Hl/.Hq), Discard
+  //               (.og). A miss only means a hand-off: any other button,
+  //               link, checkbox or radio in a compose is the user's
   //               (gmail-unknown-control), so a renamed Send in any language
-  //               isn't pressed unasked. A safe hook counts only inside the
-  //               compose, never in or around the send cluster, and a safe
-  //               control wraps no other button (see unknownComposeControl).
+  //               isn't pressed unasked. An area counts only with what it
+  //               holds in Gmail (composeSafeAreaHolds) and none of the
+  //               compose's bottom buttons; a control only on the element
+  //               itself, wrapping no other button, with no send-like text
+  //               (see unknownComposeControl).
+  //   compose     [review round 4] with no [role=dialog]/div[role=region]
+  //   fallback    compose anywhere on the page, the nearest ancestor holding
+  //               a form with a subject box or recipient field, and an
+  //               editor (composeRoot). Unverified on real Gmail: the
+  //               release guide's manual check records whether it's needed.
   // Anything unsure is no draft. Flow in Chrome then hands the press to the
   // user (they press Send in Gmail); it never asks a plain "Send?".
   // The reason (DraftSkipReason) names a check, never an address or any text.
@@ -988,17 +995,77 @@ export function collabutePageScript(op: PageOp, arg: any): any {
     recipientToken: "[role=option], .vR, [data-hovercard-id]",
     // [pre-release review] Areas, and controls, of a compose that never send.
     composeSafeArea: ".GS, .Ap, .Hm",
-    composeSafe: "[command], .J-Z-I, .J-Z-M-I, .aaA, .wG, img.Ha, img.Hl, img.Hq, .og",
+    // [review round 4] What each area holds in Gmail; without it, it's not that area.
+    composeSafeAreaHolds: {
+      GS: '.anm[name], [role=listbox], textarea.vO',
+      Ap: "[g_editable=true]",
+      Hm: "img.Ha, img.Hl, img.Hq",
+    } as Record<string, string>,
+    // [review round 4] No [command]: which values Gmail uses isn't known, and
+    // its formatting buttons carry the toolbar classes (.J-Z-I, .J-Z-M-I) too.
+    composeSafe: ".J-Z-I, .J-Z-M-I, .aaA, .wG, img.Ha, img.Hl, img.Hq, .og",
     // [review round 3] What makes a compose root a compose, send hooks aside.
     composeEditor: "input[name=subjectbox], [g_editable=true], [contenteditable=''], [contenteditable=true]",
+    // [review round 4] An editor (the body), and a field only a compose's form holds.
+    bodyEditor: "[g_editable=true], [contenteditable=''], [contenteditable=true]",
+    composeField:
+      'input[name=subjectbox], .anm[name], textarea.vO, input[name="to"], input[name="cc"], input[name="bcc"]',
     // Anything a click could press, to tell a safe control from a wrapper.
-    clickable: "button, a[href], input[type=button], input[type=submit], [role=button], [role=link], [role=menuitem], [role=checkbox], [role=option]",
+    clickable:
+      "button, a[href], input[type=button], input[type=submit], [role=button], [role=link], [role=menuitem], " +
+      '[role=checkbox], [role=radio], [role=option], [tabindex]:not([tabindex^="-"])',
   };
+  // [review round 4] "Send" in Gmail's languages, matched on a control's text
+  // and labels. Whole words in scripts with spaces; substrings in the rest.
+  const SEND_TEXT = new RegExp(
+    "(?<![\\p{L}\\p{N}\\p{M}])(?:" +
+      [
+        "send", "sende", "senda", "senden", "absenden", "versenden", "envoyer", "envoi", "enviar", "envia",
+        "envie", "envíe", "invia", "inviare", "invio", "verzenden", "verzend", "versturen", "verstuur",
+        "skicka", "lähetä", "küldés", "küld", "gönder", "göndər", "wyślij", "wysłać", "odeslat", "odeslání",
+        "odoslať", "poslať", "pošlji", "pošalji", "trimite", "trimiteți", "saada", "sūtīt", "siųsti",
+        "bidali", "dërgo", "kirim", "hantar", "ipadala", "gửi", "tuma", "stuur", "yuborish", "отправить",
+        "отправка", "отправь", "надіслати", "надіслать", "изпрати", "изпращане", "пошаљи", "испрати",
+        "илгээх", "жіберу", "αποστολή", "στείλε", "שלח", "שליחה", "إرسال", "ارسال", "أرسل", "بفرست",
+        "بھیجیں", "भेजें", "भेजो", "पाठवा", "পাঠান", "পাঠাও", "ਭੇਜੋ", "મોકલો", "அனுப்பு", "పంపు", "పంపండి",
+        "ಕಳುಹಿಸಿ", "അയയ്ക്കുക", "යවන්න", "გაგზავნა", "ուղարկել", "ላክ",
+      ].join("|") +
+      ")(?![\\p{L}\\p{N}\\p{M}])|" +
+      ["送信", "发送", "發送", "传送", "傳送", "寄出", "送出", "보내기", "전송", "ส่ง", "ສົ່ງ", "ផ្ញើ", "ပို့"].join("|"),
+    "iu",
+  );
+  const sendText = (el: Element): boolean =>
+    [
+      el.getAttribute("aria-label"),
+      el.getAttribute("title"),
+      el.getAttribute("data-tooltip"),
+      el.getAttribute("alt"),
+      cap(norm(el.textContent), 200),
+    ].some((text) => Boolean(text) && SEND_TEXT.test(norm(text)));
   const isGmail = (): boolean => location.protocol === "https:" && location.hostname === "mail.google.com";
   // [review round 3] A compose, told without Gmail's send hooks (they may be
   // renamed): a compose root holding a form and a subject box or an editor.
   const holdsCompose = (node: Element): boolean =>
     Boolean(node.querySelector("form")) && Boolean(node.querySelector(GMAIL.composeEditor));
+  // [review round 4] The page's composes as seen without a [role=dialog] or
+  // div[role=region] around them: forms holding a subject box or recipient
+  // field, and editors. Read once per call (the page doesn't change within one).
+  const pageComposeCache = new WeakMap<Document, { roleRoot: boolean; forms: Element[]; editors: Element[] }>();
+  const pageComposes = (doc: Document) => {
+    let page = pageComposeCache.get(doc);
+    if (!page) {
+      page = {
+        roleRoot: Array.from(doc.querySelectorAll(GMAIL.composeRoot)).some(holdsCompose),
+        forms: Array.from(doc.querySelectorAll("form")).filter((f) => f.querySelector(GMAIL.composeField)),
+        editors: Array.from(doc.querySelectorAll(GMAIL.bodyEditor)),
+      };
+      pageComposeCache.set(doc, page);
+    }
+    return page;
+  };
+  // A node holding a compose by the fallback: such a form and an editor.
+  const holdsLooseCompose = (node: Element, page: ReturnType<typeof pageComposes>): boolean =>
+    page.forms.some((f) => node.contains(f)) && page.editors.some((e) => node.contains(e));
   // [store review] A dialog opened while composing: the schedule dialog
   // (presets, "Pick date & time", its own "Schedule send"), "Send without
   // a subject?" ("Send anyway"), Insert link. Their markup isn't known, so:
@@ -1013,9 +1080,12 @@ export function collabutePageScript(op: PageOp, arg: any): any {
     const dialog = el.closest(GMAIL.dialog);
     if (!dialog || holdsCompose(dialog) || dialog.querySelector(".IZ .Up")) return false;
     if (dialog.closest("form") || dialog.closest(".IZ")) return false;
-    return Array.from(el.ownerDocument.querySelectorAll(GMAIL.composeRoot)).some(
-      (node) => !dialog.contains(node) && holdsCompose(node),
-    );
+    if (Array.from(el.ownerDocument.querySelectorAll(GMAIL.composeRoot)).some((node) => !dialog.contains(node) && holdsCompose(node))) {
+      return true;
+    }
+    // [review round 4] Or a compose without the role wrapper (composeRoot's fallback).
+    const page = pageComposes(el.ownerDocument);
+    return page.forms.some((f) => !dialog.contains(f)) && page.editors.some((e) => !dialog.contains(e));
   };
   // [store review] Schedule send: the arrow beside Send and its menu item.
   // Flow never presses these.
@@ -1030,29 +1100,85 @@ export function collabutePageScript(op: PageOp, arg: any): any {
   // renames its hooks, Send in any language lands here, so it's the user's.
   // [review round 3] A safe match counts only inside the compose (an
   // ancestor of the compose matching a safe hook made everything safe), and
-  // never in or around the send cluster (.IZ .Up). An area (.GS, .Ap, .Hm)
-  // holds neither the form, the subject nor the bottom bar (.IZ); a control
-  // wraps no other button, so a wrapper around Send isn't one.
+  // never in or around the send cluster (.IZ .Up). [review round 4] With
+  // .IZ renamed too, the send cluster can't be told by its hooks, so:
+  //   - an area (.GS, .Ap, .Hm) must hold what it holds in Gmail
+  //     (composeSafeAreaHolds), and neither the form, the subject, any of the
+  //     compose's last button group (bottomButtons: where Send sits) nor
+  //     several buttons of which one reads as "send" in any language;
+  //   - a control counts only on the element itself (never an ancestor),
+  //     wraps no other button and doesn't read as "send";
+  //   - anything in a dialog inside the compose is never safe;
+  //   - a recipient suggestion (an option of the listbox a recipient input
+  //     controls) is safe wherever in the compose its list sits.
   const unknownComposeControl = (el: Element): boolean => {
     if (!isGmail() || sendControl(el)) return false;
     const root = composeRoot(el);
     if (!root) return false;
+    if (inComposeDialog(el)) return true;
     const inCompose = (match: Element | null): match is Element => Boolean(match) && match !== root && root.contains(match);
     const sendCluster = Array.from(root.querySelectorAll(".IZ .Up"));
     const nearSend = (match: Element) => sendCluster.some((c) => c.contains(match) || match.contains(c));
     const area = el.closest(GMAIL.composeSafeArea);
-    const safeArea =
-      inCompose(area) &&
-      !nearSend(area) &&
-      !area.closest(".IZ") &&
-      !area.querySelector(`form, .IZ, ${GMAIL.subject}`);
-    if (safeArea) return false;
-    const control = el.closest(GMAIL.composeSafe);
+    if (inCompose(area) && !nearSend(area) && !area.closest(".IZ") && safeArea(area, root)) return false;
+    if (recipientSuggestion(el, root)) return false;
     const safeControl =
-      inCompose(control) &&
-      !nearSend(control) &&
-      !Array.from(control.querySelectorAll(GMAIL.clickable)).some((b) => !b.contains(el) && !el.contains(b));
+      el.matches(GMAIL.composeSafe) && inCompose(el) && !nearSend(el) && !el.querySelector(GMAIL.clickable) && !sendText(el);
     return !safeControl;
+  };
+  // [review round 4] Inside a dialog that sits strictly inside a compose
+  // (one opened in the form, the body or the toolbar).
+  const inComposeDialog = (el: Element): boolean => {
+    for (let d = el.closest(GMAIL.dialog); d; d = d.parentElement?.closest(GMAIL.dialog) ?? null) {
+      const outer = d.parentElement ? composeRoot(d.parentElement) : null;
+      if (outer && (holdsCompose(outer) || holdsLooseCompose(outer, pageComposes(el.ownerDocument)))) return true;
+    }
+    return false;
+  };
+  const inEditor = (el: Element): boolean => Boolean(el.closest(GMAIL.bodyEditor));
+  // [review round 4] The compose's last button group: the last control
+  // outside the body and outside menus, lists and dialogs, and the controls
+  // of its nearest ancestor holding several (never one holding the form, the
+  // subject or the body). In Gmail it's the bottom bar, where Send sits.
+  const bottomCache = new WeakMap<Element, Element[]>();
+  const bottomButtons = (root: Element): Element[] => {
+    const cached = bottomCache.get(root);
+    if (cached) return cached;
+    const buttons = Array.from(root.querySelectorAll(GMAIL.clickable)).filter((b) => !inEditor(b));
+    const bar = buttons.filter((b) => !b.closest("[role=menu], [role=listbox]") && !(b.closest(GMAIL.dialog) && root.contains(b.closest(GMAIL.dialog))));
+    const last = bar[bar.length - 1];
+    let group: Element[] = last ? [last] : [];
+    for (let node = last?.parentElement ?? null; node && node !== root; node = node.parentElement) {
+      if (node.querySelector(`form, ${GMAIL.subject}, ${GMAIL.bodyEditor}`)) break;
+      const held = buttons.filter((b) => node.contains(b));
+      if (held.length > 1) {
+        group = held;
+        break;
+      }
+    }
+    bottomCache.set(root, group);
+    return group;
+  };
+  // [review round 4] An area that's really that area: see unknownComposeControl.
+  const safeArea = (area: Element, root: Element): boolean => {
+    if (area.querySelector(`form, .IZ, ${GMAIL.subject}`)) return false;
+    for (const [name, holds] of Object.entries(GMAIL.composeSafeAreaHolds)) {
+      if (area.classList.contains(name) && !area.querySelector(holds)) return false;
+    }
+    if (bottomButtons(root).some((b) => area.contains(b))) return false;
+    const buttons = Array.from(area.querySelectorAll(GMAIL.clickable)).filter((b) => !inEditor(b));
+    return !(buttons.length > 1 && buttons.some(sendText));
+  };
+  // [review round 4] An option of the listbox a recipient input (in a real
+  // .GS of this compose) controls or owns: picking an autocomplete suggestion.
+  const recipientSuggestion = (el: Element, root: Element): boolean => {
+    const listbox = el.matches("[role=option]") ? el.closest("[role=listbox]") : null;
+    if (!listbox?.id || !root.contains(listbox) || el.querySelector(GMAIL.clickable) || sendText(el)) return false;
+    return Array.from(root.querySelectorAll(`${GMAIL.recipients} input`)).some((input) => {
+      const area = input.closest(GMAIL.composeSafeArea);
+      const ids = `${input.getAttribute("aria-controls") ?? ""} ${input.getAttribute("aria-owns") ?? ""}`.split(/\s+/);
+      return Boolean(area) && area !== root && root.contains(area!) && safeArea(area!, root) && ids.includes(listbox.id);
+    });
   };
   // describe()'s Gmail flags for a control and, for a radio group, its
   // options: any one flagged flags the element.
@@ -1112,10 +1238,20 @@ export function collabutePageScript(op: PageOp, arg: any): any {
     }
     return true;
   };
-  // The nearest compose root around el that holds a form.
+  // The nearest compose root around el that holds a form. [review round 4]
+  // On Gmail with no such root holding a compose anywhere on the page (a
+  // full-page ?view=cm compose, or a popped-out one, should Gmail drop the
+  // role wrapper): the nearest ancestor holding a form with a subject box or
+  // recipient field, and an editor. Too wide a root only hands controls off.
   const composeRoot = (el: Element): Element | null => {
     for (let node = el.closest(GMAIL.composeRoot); node; node = node.parentElement?.closest(GMAIL.composeRoot) ?? null) {
       if (node.querySelector("form")) return node;
+    }
+    if (!isGmail()) return null;
+    const page = pageComposes(el.ownerDocument);
+    if (page.roleRoot || !page.forms.length || !page.editors.length) return null;
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      if (holdsLooseCompose(node, page)) return node;
     }
     return null;
   };

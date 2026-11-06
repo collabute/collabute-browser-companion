@@ -68,7 +68,9 @@ const FROM_PICKER = (choices) => `
   </div></div>`
 
 /**
- * A compose. spec: { id, sendRef, kind: "popup"|"inline", from (null: no
+ * A compose. spec: { id, sendRef, kind: "popup"|"inline"|"bare"|"page" (bare:
+ * a popup without [role=dialog]/[role=region]; page: a full-page ?view=cm
+ * compose, no role wrapper either), from (null: no
  * input), fromChoices, to/cc/bcc: [address, name?][], typedTo, subject (null:
  * none), body (HTML), header/footer (raw HTML in the form / by the editor),
  * bccRowName (rename the Bcc row) }.
@@ -78,13 +80,17 @@ const FROM_PICKER = (choices) => `
 export const compose = (spec) => {
   const inline = spec.kind === "inline"
   const fields = ["to", "cc", "bcc"].map((field) => [field, spec[field] ?? []])
+  // The Cc and Bcc toggles beside the To row (refs sendRef+"5", sendRef+"6").
   const recipients = `<tr class="bzf"><td class="eV"><div><div>
       ${fields
         .map(([field, chips]) =>
           currentRow(field, chips, field === "to" ? (spec.typedTo ?? "") : "", inline, field === "bcc" ? spec.bccRowName : field),
         )
         .join("")}
-    </div></div></td></tr>`
+    </div></div></td><td class="aB_t">
+      <span class="aB gQ pE" role="link" tabindex="1" aria-label="Add Cc recipients" data-collabute-ref="${spec.sendRef}5">Cc</span>
+      <span class="aB gQ pB" role="link" tabindex="1" aria-label="Add Bcc recipients" data-collabute-ref="${spec.sendRef}6">Bcc</span>
+    </td></tr>`
   const gs = `<table class="GS"><tbody>${recipients}</tbody></table>`
   const form = `
     <form class="bAs" method="POST" enctype="multipart/form-data">
@@ -115,9 +121,10 @@ export const compose = (spec) => {
       <td class="gU az5"><div class="og T-I-J3" role="button" aria-label="Discard draft" data-collabute-ref="${r}3"></div></td>
     </tr></tbody></table>`
   const table = `<table><tbody><tr><td>${form}</td></tr><tr><td>${editor}</td></tr><tr><td>${toolbar}</td></tr></tbody></table>`
-  return inline
-    ? `<div role="region" id="${spec.id}">${table}</div>`
-    : `<div role="dialog" class="nH Hd" id="${spec.id}"><div><div><div><div role="region">${table}</div></div></div></div></div>`
+  if (inline) return `<div role="region" id="${spec.id}">${table}</div>`
+  if (spec.kind === "page") return `<div class="aeF" id="${spec.id}"><div class="nH">${table}</div></div>`
+  if (spec.kind === "bare") return `<div class="nH Hd" id="${spec.id}"><div><div><div><div class="M9">${table}</div></div></div></div></div>`
+  return `<div role="dialog" class="nH Hd" id="${spec.id}"><div><div><div><div role="region">${table}</div></div></div></div></div>`
 }
 
 export const DRAFT_A = {
@@ -160,10 +167,20 @@ export const NO_SUBJECT_DIALOG = `
     <button data-collabute-ref="e85">Cancel</button>
   </div>`
 
-/** A Gmail page (or one at `url`) with these composes; inline ones as a thread's reply. */
-export function gmailWindow({ composes = [], url = "https://mail.google.com/mail/u/0/#inbox", extra = "" } = {}) {
-  const win = new Window({ url })
-  win.document.body.innerHTML = `
+export const INBOX_URL = "https://mail.google.com/mail/u/0/#inbox"
+// The full-page compose Gmail opens for a mailto-style link.
+export const FULL_PAGE_URL = "https://mail.google.com/mail/?view=cm&fs=1&to=me@example.com"
+
+/**
+ * A Gmail page (or one at `url`) with these composes; inline ones as a
+ * thread's reply. A "page" compose is the whole page: no inbox around it.
+ */
+export function gmailWindow({ composes = [], url, extra = "" } = {}) {
+  const fullPage = composes.some((c) => c.kind === "page")
+  const win = new Window({ url: url ?? (fullPage ? FULL_PAGE_URL : INBOX_URL) })
+  if (fullPage) {
+    win.document.body.innerHTML = `<div class="nH"><div class="nH">${composes.map(compose).join("")}</div>${extra}</div>`
+  } else win.document.body.innerHTML = `
     <div class="nH">
       <div role="main" class="nH bkK">
         <div class="G-atb"><div role="button" class="T-I J-J5-Ji" data-collabute-ref="e3" aria-label="Delete">Delete</div></div>
@@ -185,9 +202,12 @@ export function gmailWindow({ composes = [], url = "https://mail.google.com/mail
 /**
  * DRAFT_A with Gmail's send hooks renamed and a German Send ("Senden").
  * `extra` is raw HTML outside the compose (a dialog); `spec` overrides DRAFT_A.
+ * `toolbar: true` renames the bottom bar's own hook (.IZ) as well.
  */
-export const renamedHooks = (url, extra = "", spec = {}) => {
+export const renamedHooks = (url, extra = "", spec = {}, { toolbar = false } = {}) => {
   const win = gmailWindow({ composes: [{ ...DRAFT_A, ...spec }], url, extra })
+  const bar = win.document.querySelector(".IZ")
+  const row = bar.querySelector(".btC")
   win.document.querySelector(".IZ .Up").className = "gU Xy"
   for (const ref of ["e41", "e411"]) {
     const el = win.document.querySelector(`[data-collabute-ref="${ref}"]`)
@@ -196,7 +216,7 @@ export const renamedHooks = (url, extra = "", spec = {}) => {
     el.setAttribute("aria-label", el.textContent)
   }
   // Safe controls: formatting, attach.
-  win.document.querySelector(".IZ .btC").insertAdjacentHTML(
+  row.insertAdjacentHTML(
     "beforeend",
     `<td><div class="J-Z-I J-J5-Ji" command="+bold" role="button" aria-label="Fett" data-collabute-ref="e60"></div>
       <div class="a1 aaA aMZ" role="button" aria-label="Dateien anhängen" data-collabute-ref="e61"></div></td>`,
@@ -204,13 +224,14 @@ export const renamedHooks = (url, extra = "", spec = {}) => {
   // [review round 3] Hand-written, as Gmail's markup looks (not built from
   // the page script's selector strings): the attach paperclip, whose icon
   // sits in nested divs, and a title bar with minimize/full screen/close.
-  win.document.querySelector(".IZ .btC").insertAdjacentHTML(
+  row.insertAdjacentHTML(
     "beforeend",
     `<td class="gU a0z"><div class="wG J-Z-I" command="Files" role="button" tabindex="1" aria-label="Dateien anhängen"
         data-tooltip="Dateien anhängen" data-collabute-ref="e64"><div class="J-J5-Ji J-Z-I-Kv-H"><div class="J-J5-Ji J-Z-I-J6-H">
         <div class="aA7 aaA aMZ"><div class="a1 aaA aMZ"></div></div></div></div></div></td>`,
   )
-  win.document.querySelector(`[data-collabute-ref="e41"]`).closest("[role=region]").insertAdjacentHTML(
+  // The title bar goes before the compose's table (inside the region, if any).
+  win.document.querySelector("form").closest("table").parentElement.insertAdjacentHTML(
     "afterbegin",
     `<table class="cf Ht"><tbody><tr><td class="Hp"><h2 class="a3E"><div class="aYF">Neue Nachricht</div></h2></td>
       <td class="Hm"><img class="Hl" src="images/cleardot.gif" alt="Minimieren" aria-label="Minimieren" role="button" data-collabute-ref="e65"
@@ -218,6 +239,7 @@ export const renamedHooks = (url, extra = "", spec = {}) => {
       ><img class="Ha" src="images/cleardot.gif" alt="Schließen" aria-label="Speichern und schließen" role="button" data-collabute-ref="e67"></td>
     </tr></tbody></table>`,
   )
+  if (toolbar) bar.className = "Qq"
   return win
 }
 
