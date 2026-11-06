@@ -498,3 +498,115 @@ test("a collapsed summary counts only inside its recipient area and without rows
   to.outerHTML = `<div class="aoD hl">${to.outerHTML}<span data-hovercard-id="mallory@evil.example">M</span></div>`
   assert.equal(reason(row, "e41"), "recipient-row")
 })
+
+// [final review] Names, addresses and file names aren't control labels.
+const NAMED_TO = [
+  ["saada@example.com", "Saada Ahmed"],
+  ["jeon@example.kr", "전송희"],
+  ["kim@example.kr", "김전송"],
+  ["somchai@example.co.th", "ส่งเสริม"],
+  ["jan@example.cz", "Jan Tuma"],
+  ["senda@example.es", "Senda Ruiz"],
+  ["send@acme.com"],
+  ["nguoi@example.vn", "Người gửi"],
+]
+const ATTACHMENT = `<div class="dL" tabindex="-1" id=":att"><input type="hidden" name="attach" value="0_0.1" checked>
+  <a class="dO" href="https://mail.google.com/mail/u/0/?view=att&amp;th=1" target="_blank" data-collabute-ref="e880"
+    ><div class="vI">send-list.pdf</div><div class="vJ">(12K)</div></a>
+  <div class="vq" role="button" tabindex="-1" aria-label="Remove attachment" data-collabute-ref="e881"></div></div>`
+// Chips (and their remove buttons), a suggestion list in the To row and an
+// attachment chip in the body area, refs on each.
+const withNames = (win) => {
+  const doc = win.document
+  const refs = ["e415", "e416"]
+  doc.querySelectorAll(".GS [role=option]").forEach((chip, i) => {
+    chip.setAttribute("data-collabute-ref", `e20${i}`)
+    chip.querySelector("[aria-label=Remove]").setAttribute("data-collabute-ref", `e30${i}`)
+    refs.push(`e20${i}`, `e30${i}`)
+  })
+  const input = doc.querySelector('.anm[name="to"] input')
+  input.setAttribute("aria-controls", "sugg")
+  input.insertAdjacentHTML(
+    "afterend",
+    `<div role="listbox" id="sugg">
+      <div role="option" data-collabute-ref="e501" data-hovercard-id="saada@example.fi">Saada <span>saada@example.fi</span></div>
+      <div role="option" data-collabute-ref="e502" data-hovercard-id="dana@example.com">Dana <span>dana@example.com</span></div></div>`,
+  )
+  doc.querySelector(".Ap").insertAdjacentHTML("beforeend", ATTACHMENT)
+  return [...refs, "e501", "e502", "e880", "e881"]
+}
+
+test("recipient names, suggestions and attachment names don't hand off the compose's controls", () => {
+  for (const kind of ["inline", "popup", "page", "bare"]) {
+    const win = one({ kind, to: NAMED_TO, cc: [["send@acme.com", "Senda"]] })
+    const refs = withNames(win)
+    assert.ok(refs.length > 20, kind)
+    for (const ref of [...refs, "e413"]) {
+      const el = describeRef(win, ref)
+      assert.equal(el.gmailUnknownControl, undefined, `${kind} ${ref}`)
+      assert.equal(el.gmailSend, undefined, `${kind} ${ref}`)
+    }
+    assert.equal(describeRef(win, "e41").gmailSend, true, kind)
+    // A suggestion list outside the row, controlled by the To input: same.
+    const out = one({ kind, to: NAMED_TO })
+    out.document.querySelector('.anm[name="to"] input').setAttribute("aria-controls", "sugg-out")
+    out.document
+      .querySelector("form")
+      .closest("table")
+      .parentElement.insertAdjacentHTML(
+        "beforeend",
+        `<div role="listbox" id="sugg-out"><div role="option" data-collabute-ref="e503">Saada Ahmed</div>
+          <div role="option" data-collabute-ref="e504">전송희 &lt;jeon@example.kr&gt;</div></div>`,
+      )
+    for (const ref of ["e503", "e504"]) assert.equal(describeRef(out, ref).gmailUnknownControl, undefined, `${kind} ${ref}`)
+  }
+})
+
+test("with renamed hooks, names stay safe and a renamed \"Senden\" is still handed off", () => {
+  for (const toolbar of [false, true]) {
+    const win = renamedHooks(undefined, "", { to: NAMED_TO }, { toolbar })
+    for (const ref of [...withNames(win), "e60", "e61", "e64", "e65", "e66", "e67", "e413"]) {
+      assert.equal(describeRef(win, ref).gmailUnknownControl, undefined, `${toolbar} ${ref}`)
+    }
+    for (const ref of ["e41", "e411", "e412"]) assert.equal(describeRef(win, ref).gmailUnknownControl, true, `${toolbar} ${ref}`)
+    // A second button labelled as Send in a recipient area still makes it unsafe.
+    win.document.querySelector(".GS .eV").insertAdjacentHTML("beforeend", `<div role="button" aria-label="Senden" data-collabute-ref="e97"></div>`)
+    assert.equal(describeRef(win, "e97").gmailUnknownControl, true, `${toolbar} labelled Senden`)
+  }
+})
+
+test("a compose inside an outer role wrapper isn't a dialog nested in itself", () => {
+  for (const wrap of [["region"], ["dialog"], ["dialog", "region"], ["region", "dialog"]]) {
+    const win = one({ kind: "popup" })
+    const popup = win.document.querySelector(".nH.nn")
+    popup.innerHTML = wrap.reduceRight((inner, role) => `<div role="${role}">${inner}</div>`, popup.innerHTML)
+    win.document.querySelector(".GS [aria-label=Remove]").setAttribute("data-collabute-ref", "e62")
+    const label = wrap.join(">")
+    for (const ref of ["e415", "e416", "e62", "e413"]) {
+      const el = describeRef(win, ref)
+      assert.equal(el.gmailUnknownControl, undefined, `${label} ${ref}`)
+      assert.equal(el.gmailDialog, undefined, `${label} ${ref}`)
+    }
+    assert.equal(describeRef(win, "e41").gmailSend, true, label)
+    assert.deepEqual(read(win, "e41"), { draft: DRAFT_A_READ }, label)
+    // A dialog really nested in it is still never safe.
+    win.document
+      .querySelector(".GS .eV")
+      .insertAdjacentHTML("beforeend", `<div role="dialog"><div class="og" role="button" data-collabute-ref="e99">OK</div></div>`)
+    assert.equal(describeRef(win, "e99").gmailUnknownControl, true, label)
+  }
+})
+
+test("a stray form and an unrelated editor on the inbox aren't a compose", () => {
+  const deep = (html) => `<div><div><div><div><div><div><div>${html}</div></div></div></div></div></div></div>`
+  const win = gmailWindow({ extra: NO_SUBJECT_DIALOG })
+  win.document.body.insertAdjacentHTML("afterbegin", deep(`<form><input name="to"><input name="subjectbox"></form>`))
+  win.document.body.insertAdjacentHTML("beforeend", `<aside><div contenteditable="true">notes</div></aside>`)
+  assert.equal(describeRef(win, "e3").gmailUnknownControl, undefined)
+  assert.equal(describeRef(win, "e50").gmailUnknownControl, undefined)
+  assert.equal(describeRef(win, "e84").gmailDialog, undefined)
+  // The same form beside an editor is a compose (the fallback), and the dialog a compose dialog.
+  const near = gmailWindow({ extra: NO_SUBJECT_DIALOG })
+  near.document.body.insertAdjacentHTML("afterbegin", `<div><form><input name="to"></form><div contenteditable="true"></div></div>`)
+  assert.equal(describeRef(near, "e84").gmailDialog, true)
+})
