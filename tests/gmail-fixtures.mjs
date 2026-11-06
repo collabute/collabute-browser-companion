@@ -182,9 +182,12 @@ export function gmailWindow({ composes = [], url = "https://mail.google.com/mail
   return win
 }
 
-/** DRAFT_A with Gmail's send hooks renamed and a German Send ("Senden"). */
-export const renamedHooks = (url) => {
-  const win = gmailWindow({ composes: [DRAFT_A], url })
+/**
+ * DRAFT_A with Gmail's send hooks renamed and a German Send ("Senden").
+ * `extra` is raw HTML outside the compose (a dialog); `spec` overrides DRAFT_A.
+ */
+export const renamedHooks = (url, extra = "", spec = {}) => {
+  const win = gmailWindow({ composes: [{ ...DRAFT_A, ...spec }], url, extra })
   win.document.querySelector(".IZ .Up").className = "gU Xy"
   for (const ref of ["e41", "e411"]) {
     const el = win.document.querySelector(`[data-collabute-ref="${ref}"]`)
@@ -198,8 +201,34 @@ export const renamedHooks = (url) => {
     `<td><div class="J-Z-I J-J5-Ji" command="+bold" role="button" aria-label="Fett" data-collabute-ref="e60"></div>
       <div class="a1 aaA aMZ" role="button" aria-label="Dateien anhängen" data-collabute-ref="e61"></div></td>`,
   )
+  // [review round 3] Hand-written, as Gmail's markup looks (not built from
+  // the page script's selector strings): the attach paperclip, whose icon
+  // sits in nested divs, and a title bar with minimize/full screen/close.
+  win.document.querySelector(".IZ .btC").insertAdjacentHTML(
+    "beforeend",
+    `<td class="gU a0z"><div class="wG J-Z-I" command="Files" role="button" tabindex="1" aria-label="Dateien anhängen"
+        data-tooltip="Dateien anhängen" data-collabute-ref="e64"><div class="J-J5-Ji J-Z-I-Kv-H"><div class="J-J5-Ji J-Z-I-J6-H">
+        <div class="aA7 aaA aMZ"><div class="a1 aaA aMZ"></div></div></div></div></div></td>`,
+  )
+  win.document.querySelector(`[data-collabute-ref="e41"]`).closest("[role=region]").insertAdjacentHTML(
+    "afterbegin",
+    `<table class="cf Ht"><tbody><tr><td class="Hp"><h2 class="a3E"><div class="aYF">Neue Nachricht</div></h2></td>
+      <td class="Hm"><img class="Hl" src="images/cleardot.gif" alt="Minimieren" aria-label="Minimieren" role="button" data-collabute-ref="e65"
+      ><img class="Hq aUG" src="images/cleardot.gif" alt="Vollbild" aria-label="Vollbild" role="button" data-collabute-ref="e66"
+      ><img class="Ha" src="images/cleardot.gif" alt="Schließen" aria-label="Speichern und schließen" role="button" data-collabute-ref="e67"></td>
+    </tr></tbody></table>`,
+  )
   return win
 }
+
+/** Every element under `root` a ref could name: its buttons, links, checkboxes and menu items. */
+export const pressables = (win, root) =>
+  Array.from(
+    win.document.querySelector(root).querySelectorAll("button, a[href], [role=button], [role=menuitem], [role=checkbox], [role=radio]"),
+  ).map((el, i) => {
+    if (!el.getAttribute("data-collabute-ref")) el.setAttribute("data-collabute-ref", `p${i}`)
+    return el.getAttribute("data-collabute-ref")
+  })
 
 /** Records the refs that receive a click. */
 export function clicksOn(win) {

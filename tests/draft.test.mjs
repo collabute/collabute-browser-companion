@@ -7,8 +7,10 @@ import {
   DRAFT_A,
   gmailWindow,
   NO_SUBJECT_DIALOG,
+  pressables,
   renamedHooks,
   runInWindow,
+  SCHEDULE_DIALOG,
 } from "./gmail-fixtures.mjs"
 
 // The real executor, bundled, driven through a stand-in `chrome`: each page
@@ -367,6 +369,38 @@ test("a Gmail dialog that isn't Schedule send is handed off as gmail-dialog, wit
   const win = gmailWindow({ composes: [DRAFT_A], extra: NO_SUBJECT_DIALOG })
   const seen = clicksOn(win)
   await handedOff({}, { element: null, ref: "e84", window: win }, "gmail-dialog")
+  assert.deepEqual(seen, [])
+})
+
+test("in the page, with Gmail's send hooks renamed: every control of a dialog opened while composing is handed off", async () => {
+  for (const dialog of [NO_SUBJECT_DIALOG, SCHEDULE_DIALOG]) {
+    const win = renamedHooks(undefined, dialog)
+    const seen = clicksOn(win)
+    const refs = pressables(win, ".Kj-JD")
+    assert.ok(refs.length >= 3)
+    for (const ref of refs) {
+      await handedOff({}, { element: null, ref, window: win }, "gmail-dialog")
+      await handedOff({ approvedLabel: win.document.querySelector(`[data-collabute-ref="${ref}"]`).textContent.trim() }, { element: null, ref, window: win }, "gmail-dialog")
+    }
+    assert.deepEqual(seen, [])
+  }
+  // The checkbox through browserFill too.
+  const win = renamedHooks(undefined, NO_SUBJECT_DIALOG)
+  const seen = clicksOn(win)
+  const inPage = await fill([{ ref: "e86", value: "true" }], { element: null, window: win })
+  assert.match(inPage.refused[0]?.reason ?? "", /\(reason: gmail-dialog\)/)
+  assert.deepEqual(seen, [])
+})
+
+test("in the page: a renamed \"Senden\" under a safe-looking wrapper, or as a link, is still handed off", async () => {
+  const win = renamedHooks()
+  win.document.body.setAttribute("command", "x")
+  win.document.querySelector(".nH").classList.add("og", "Hm")
+  win.document.querySelector(".IZ .btC").insertAdjacentHTML("beforeend", `<td><a href="#send" data-collabute-ref="e70">Senden</a></td>`)
+  const seen = clicksOn(win)
+  for (const ref of ["e41", "e411", "e412", "e70"]) {
+    await handedOff({}, { element: null, ref, window: win }, "gmail-unknown-control")
+  }
   assert.deepEqual(seen, [])
 })
 

@@ -932,15 +932,19 @@ export function collabutePageScript(op: PageOp, arg: any): any {
   //   dialog      schedule dialog (presets such as "Tomorrow morning", "Pick
   //               date & time"), "Send without a subject?", "Send anyway",
   //               Insert link. No hook is known, so it's matched loosely:
-  //               see composeDialog below.
+  //               see composeDialog below. "A compose is open" is told
+  //               without the send hooks (a form plus a subject or editor).
   //   safe        a compose's controls Flow may press without a pause
   //   controls    (composeSafe): recipients (.GS), the body (.Ap), the
   //               formatting toolbar ([command], .J-Z-I, .J-Z-M-I), the
   //               bottom bar's attach/insert icons (.aaA, .wG), the title
   //               bar's close/minimize/full screen (.Hm, img.Ha/.Hl/.Hq),
   //               Discard (.og). A miss only means a hand-off: any other
-  //               button in a compose is the user's (gmail-unknown-control),
-  //               so a renamed Send in any language isn't pressed unasked.
+  //               button, link, checkbox or radio in a compose is the user's
+  //               (gmail-unknown-control), so a renamed Send in any language
+  //               isn't pressed unasked. A safe hook counts only inside the
+  //               compose, never in or around the send cluster, and a safe
+  //               control wraps no other button (see unknownComposeControl).
   // Anything unsure is no draft. Flow in Chrome then hands the press to the
   // user (they press Send in Gmail); it never asks a plain "Send?".
   // The reason (DraftSkipReason) names a check, never an address or any text.
@@ -985,21 +989,33 @@ export function collabutePageScript(op: PageOp, arg: any): any {
     // [pre-release review] Areas, and controls, of a compose that never send.
     composeSafeArea: ".GS, .Ap, .Hm",
     composeSafe: "[command], .J-Z-I, .J-Z-M-I, .aaA, .wG, img.Ha, img.Hl, img.Hq, .og",
+    // [review round 3] What makes a compose root a compose, send hooks aside.
+    composeEditor: "input[name=subjectbox], [g_editable=true], [contenteditable=''], [contenteditable=true]",
+    // Anything a click could press, to tell a safe control from a wrapper.
+    clickable: "button, a[href], input[type=button], input[type=submit], [role=button], [role=link], [role=menuitem], [role=checkbox], [role=option]",
   };
   const isGmail = (): boolean => location.protocol === "https:" && location.hostname === "mail.google.com";
+  // [review round 3] A compose, told without Gmail's send hooks (they may be
+  // renamed): a compose root holding a form and a subject box or an editor.
+  const holdsCompose = (node: Element): boolean =>
+    Boolean(node.querySelector("form")) && Boolean(node.querySelector(GMAIL.composeEditor));
   // [store review] A dialog opened while composing: the schedule dialog
   // (presets, "Pick date & time", its own "Schedule send"), "Send without
   // a subject?" ("Send anyway"), Insert link. Their markup isn't known, so:
-  // any Gmail dialog that isn't a compose (no form, no send toolbar), while
-  // a compose is open somewhere on the page. [pre-release review] Reported
-  // as its own flag (gmailDialog), not as Schedule send: which dialog it is
-  // can't be told. Flow hands its buttons to the user: one could send.
+  // any Gmail dialog that isn't a compose, while a compose is open
+  // somewhere on the page. [pre-release review] Reported as its own flag
+  // (gmailDialog), not as Schedule send: which dialog it is can't be told.
+  // Flow hands its buttons to the user: one could send. [review round 3]
+  // "A compose is open" no longer needs the send toolbar (.IZ .Up): with
+  // renamed hooks no dialog would be flagged.
   const composeDialog = (el: Element): boolean => {
     if (!isGmail()) return false;
     const dialog = el.closest(GMAIL.dialog);
-    if (!dialog || dialog.querySelector("form") || dialog.querySelector(".IZ .Up")) return false;
+    if (!dialog || holdsCompose(dialog) || dialog.querySelector(".IZ .Up")) return false;
     if (dialog.closest("form") || dialog.closest(".IZ")) return false;
-    return Boolean(el.ownerDocument.querySelector(".IZ .Up"));
+    return Array.from(el.ownerDocument.querySelectorAll(GMAIL.composeRoot)).some(
+      (node) => !dialog.contains(node) && holdsCompose(node),
+    );
   };
   // [store review] Schedule send: the arrow beside Send and its menu item.
   // Flow never presses these.
@@ -1012,9 +1028,31 @@ export function collabutePageScript(op: PageOp, arg: any): any {
   // [pre-release review] A button inside a compose that's neither a send
   // control nor a known safe one (see "safe controls" above): if Gmail
   // renames its hooks, Send in any language lands here, so it's the user's.
+  // [review round 3] A safe match counts only inside the compose (an
+  // ancestor of the compose matching a safe hook made everything safe), and
+  // never in or around the send cluster (.IZ .Up). An area (.GS, .Ap, .Hm)
+  // holds neither the form, the subject nor the bottom bar (.IZ); a control
+  // wraps no other button, so a wrapper around Send isn't one.
   const unknownComposeControl = (el: Element): boolean => {
-    if (!isGmail() || sendControl(el) || !composeRoot(el)) return false;
-    return !el.closest(GMAIL.composeSafeArea) && !el.closest(GMAIL.composeSafe);
+    if (!isGmail() || sendControl(el)) return false;
+    const root = composeRoot(el);
+    if (!root) return false;
+    const inCompose = (match: Element | null): match is Element => Boolean(match) && match !== root && root.contains(match);
+    const sendCluster = Array.from(root.querySelectorAll(".IZ .Up"));
+    const nearSend = (match: Element) => sendCluster.some((c) => c.contains(match) || match.contains(c));
+    const area = el.closest(GMAIL.composeSafeArea);
+    const safeArea =
+      inCompose(area) &&
+      !nearSend(area) &&
+      !area.closest(".IZ") &&
+      !area.querySelector(`form, .IZ, ${GMAIL.subject}`);
+    if (safeArea) return false;
+    const control = el.closest(GMAIL.composeSafe);
+    const safeControl =
+      inCompose(control) &&
+      !nearSend(control) &&
+      !Array.from(control.querySelectorAll(GMAIL.clickable)).some((b) => !b.contains(el) && !el.contains(b));
+    return !safeControl;
   };
   // describe()'s Gmail flags for a control and, for a radio group, its
   // options: any one flagged flags the element.
@@ -1023,7 +1061,9 @@ export function collabutePageScript(op: PageOp, arg: any): any {
     // [store review] Schedule send: Flow hands it to the user, never presses it.
     if (targets.some(scheduleControl)) out.gmailSchedule = true;
     if (targets.some(composeDialog)) out.gmailDialog = true;
-    if (kind === "button" && !out.gmailSend && targets.some(unknownComposeControl)) out.gmailUnknownControl = true;
+    // [review round 3] Links, checkboxes and radios are clicked too.
+    const clicked = kind === "button" || kind === "link" || kind === "checkbox" || kind === "radio";
+    if (clicked && !out.gmailSend && targets.some(unknownComposeControl)) out.gmailUnknownControl = true;
   };
   type DraftSkip = BrowserDraftSkipReason;
   type DraftRead = { site: "gmail"; from: string; to: string[]; cc: string[]; bcc: string[]; subject: string; body: string };
@@ -1150,10 +1190,18 @@ export function collabutePageScript(op: PageOp, arg: any): any {
   // A token inside a chip (its address span) counts as that chip.
   // [pre-release review] A token in the collapsed summary (cover, "To:
   // Alice, Bob") isn't a chip: checkCover holds it to the chips instead.
+  // [review round 3] Only a summary inside this recipient area that holds
+  // no recipient row or listbox: a "summary" around the rows isn't one.
+  const inSummary = (section: Element, token: Element): boolean => {
+    const cover = token.closest(GMAIL.cover);
+    if (!cover || !section.contains(cover)) return false;
+    const rows = [GMAIL.listbox, ...GMAIL.fields.flatMap((f) => [GMAIL.row(f), GMAIL.oldBox(f)])].join(", ");
+    return !cover.querySelector(rows);
+  };
   const checkAllChipsRead = (root: Element, body: Element, seen: Set<Element>) => {
     for (const section of recipientSections(root, body)) {
       for (const token of Array.from(section.querySelectorAll(GMAIL.recipientToken))) {
-        if (body.contains(token) || token.closest(GMAIL.cover)) continue;
+        if (body.contains(token) || inSummary(section, token)) continue;
         const chip = token.closest(`${GMAIL.chip}, ${GMAIL.oldChip}`) ?? token;
         if (!seen.has(chip)) throw new Skip("recipient-row");
       }

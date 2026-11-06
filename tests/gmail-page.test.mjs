@@ -10,6 +10,7 @@ import {
   draftJson,
   gmailWindow,
   NO_SUBJECT_DIALOG,
+  pressables,
   renamedHooks,
   runInWindow,
   SCHEDULE_DIALOG,
@@ -216,4 +217,113 @@ test("with Gmail's hooks renamed, a German \"Senden\" in a compose is an unknown
   assert.equal(describeRef(renamedHooks("https://example.com/mail"), "e41").gmailUnknownControl, undefined)
   // Known Send keeps its own flag, not this one.
   assert.equal(describeRef(one({}), "e41").gmailUnknownControl, undefined)
+})
+
+// [review round 3] Without the send hooks, a compose is still a compose.
+test("with Gmail's send hooks renamed, every control of a dialog opened while composing is flagged", () => {
+  for (const [name, dialog] of [["no subject", NO_SUBJECT_DIALOG], ["schedule", SCHEDULE_DIALOG]]) {
+    for (const spec of [{}, { subject: null }, { kind: "popup" }]) {
+      const win = renamedHooks(undefined, dialog, spec)
+      assert.equal(win.document.querySelector(".IZ .Up"), null)
+      const refs = pressables(win, ".Kj-JD")
+      assert.ok(refs.length >= 3, name)
+      for (const ref of refs) {
+        const el = describeRef(win, ref)
+        assert.equal(el.gmailDialog, true, `${name} ${JSON.stringify(spec)} ${ref}`)
+        assert.equal(el.gmailSend, true, `${name} ${ref}`)
+        assert.equal(analyzeElement(el).submitLike, true, `${name} ${ref}`)
+        assert.deepEqual(op(win, "pressIfDraft", { ref, expected: draftJson(DRAFT_A_READ) }), { pressed: false, skipped: "not-send" })
+      }
+    }
+  }
+  // No compose open (no form with a subject or editor): a dialog is just a dialog.
+  const alone = gmailWindow({ extra: NO_SUBJECT_DIALOG })
+  alone.document.body.insertAdjacentHTML("beforeend", `<div role="region"><form><input name="q"></form></div>`)
+  assert.equal(describeRef(alone, "e84").gmailDialog, undefined)
+})
+
+test("a safe hook on an ancestor of the compose doesn't make a renamed \"Senden\" safe", () => {
+  const hooks = [
+    ["command", (n) => n.setAttribute("command", "x")],
+    ...[".GS", ".Ap", ".Hm", ".J-Z-I", ".J-Z-M-I", ".aaA", ".wG", ".og"].map((c) => [c, (n) => n.classList.add(c.slice(1))]),
+  ]
+  for (const [hook, apply] of hooks) {
+    for (const ancestor of ["body", ".nH", "[role=main]"]) {
+      const win = renamedHooks()
+      apply(win.document.querySelector(ancestor))
+      for (const ref of ["e41", "e411", "e412"]) {
+        const el = describeRef(win, ref)
+        assert.equal(el.gmailUnknownControl, true, `${hook} on ${ancestor}: ${ref}`)
+        assert.equal(el.gmailSend, undefined, `${hook} on ${ancestor}: ${ref}`)
+      }
+      // The real safe controls stay safe.
+      for (const ref of ["e413", "e64", "e65"]) assert.equal(describeRef(win, ref).gmailUnknownControl, undefined, `${hook} on ${ancestor}: ${ref}`)
+    }
+  }
+})
+
+test("a safe hook on the compose root, or around the send buttons, doesn't make \"Senden\" safe", () => {
+  const send = (win) => win.document.querySelector('[data-collabute-ref="e41"]')
+  const around = {
+    root: (win) => send(win).closest("[role=region]"),
+    toolbar: (win) => send(win).closest(".IZ"),
+    row: (win) => send(win).closest("tr"),
+    cell: (win) => send(win).closest("td"),
+    group: (win) => send(win).parentElement,
+  }
+  for (const [where, find] of Object.entries(around)) {
+    for (const hook of ["command", "og", "wG", "J-Z-I", "Hm", "Ap", "GS"]) {
+      const win = renamedHooks()
+      const node = find(win)
+      if (hook === "command") node.setAttribute("command", "x")
+      else node.classList.add(hook)
+      assert.equal(describeRef(win, "e41").gmailUnknownControl, true, `${hook} on ${where}`)
+    }
+  }
+  // With the send cluster's hook in place, nothing in it is safe either.
+  const win = one({})
+  win.document.querySelector(".IZ .Up").insertAdjacentHTML("beforeend", `<div class="og" role="button" data-collabute-ref="e69">x</div>`)
+  assert.equal(describeRef(win, "e69").gmailUnknownControl, true)
+})
+
+test("hand-written Gmail controls (formatting, paperclip, title bar, Discard) are safe with the send hooks renamed", () => {
+  const win = renamedHooks()
+  for (const ref of ["e60", "e61", "e64", "e65", "e66", "e67", "e413"]) {
+    assert.equal(describeRef(win, ref).gmailUnknownControl, undefined, ref)
+  }
+})
+
+test("links, checkboxes and radios in a compose are checked like buttons", () => {
+  const win = renamedHooks()
+  win.document.querySelector(".IZ .btC").insertAdjacentHTML(
+    "beforeend",
+    `<td><a href="#send" data-collabute-ref="e70">Senden</a>
+      <div role="checkbox" aria-checked="false" tabindex="0" data-collabute-ref="e71">Senden</div>
+      <input type="radio" name="when" value="now" data-collabute-ref="e72"></td>`,
+  )
+  for (const ref of ["e70", "e71", "e72"]) assert.equal(describeRef(win, ref).gmailUnknownControl, true, ref)
+  // A link in the body is the user's text, not a control: safe.
+  win.document.querySelector(".Ap [g_editable=true]").insertAdjacentHTML("beforeend", `<div><a href="https://docs.example/" data-collabute-ref="e73">docs</a></div>`)
+  assert.equal(describeRef(win, "e73").gmailUnknownControl, undefined)
+  // The page's own links outside a compose aren't flagged.
+  assert.equal(describeRef(win, "e50").gmailUnknownControl, undefined)
+})
+
+test("a collapsed summary counts only inside its recipient area and without rows: else its tokens are unread chips", () => {
+  // A "summary" class around the whole recipient area.
+  const wrapped = one({})
+  wrapped.document.querySelector(".GS").parentElement.className = "aoD hl"
+  wrapped.document.querySelector(".GS .eV > div > div").insertAdjacentHTML("beforeend", `<div><span data-hovercard-id="mallory@evil.example">M</span></div>`)
+  assert.equal(reason(wrapped, "e41"), "recipient-row")
+  // A summary in the area that holds a listbox of its own.
+  const listbox = one({})
+  listbox.document
+    .querySelector(".GS .eV > div > div")
+    .insertAdjacentHTML("afterbegin", `<div class="aoD hl"><div role="listbox"><div role="option" data-name="M" data-hovercard-id="mallory@evil.example">M</div></div></div>`)
+  assert.equal(reason(listbox, "e41"), "recipient-row")
+  // A summary that wraps a field's row.
+  const row = one({})
+  const to = row.document.querySelector('.GS .anm[name="to"]')
+  to.outerHTML = `<div class="aoD hl">${to.outerHTML}<span data-hovercard-id="mallory@evil.example">M</span></div>`
+  assert.equal(reason(row, "e41"), "recipient-row")
 })

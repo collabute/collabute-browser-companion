@@ -51,8 +51,8 @@ What this release changes on the server's side, with no server change needed:
 - A Gmail Send whose draft can't be read no longer pauses for a plain confirmation. The click fails with `SUBMIT_REQUIRES_USER`, and the message carries the content-free reason code as `(reason: <code>)`, for example `(reason: attachment)`, `(reason: too-large)` or `(reason: schedule-send)`. The server's existing hint tells Flow to hand it to the user. The server can parse the code if it wants to say why.
 - Two more codes come from Gmail controls rather than the draft, with the same `SUBMIT_REQUIRES_USER` hand-off:
   - `(reason: gmail-dialog)`: a button in a Gmail dialog opened while an email is being written, such as "Send without a subject?" ("OK" / "Send anyway"), the Schedule send dialog's times, or Insert link. Which dialog it is can't be told reliably, so none of their buttons is pressed. `browserFill` refuses its checkboxes and radios the same way.
-  - `(reason: gmail-unknown-control)`: a button inside a compose that is neither Gmail's known Send / Send & Archive nor a known safe control (recipient fields, body, formatting toolbar, attach/insert icons, close/minimize/full screen, Discard). This is how a Send is caught if Gmail renames its hooks, in any language.
-- No click starts after its call has answered `TIMEOUT`: the deadline is checked in the service worker and again in the page, right before the press.
+  - `(reason: gmail-unknown-control)`: a button, link, checkbox or radio inside a compose that is neither Gmail's known Send / Send & Archive nor a known safe control (recipient fields, body, formatting toolbar, attach/insert icons, close/minimize/full screen, Discard). A safe hook counts only inside the compose, never on or around the send buttons. This is how a Send is caught if Gmail renames its hooks, in any language.
+- No press after the extension answered `TIMEOUT`: the deadline is checked in the service worker and again in the page, right before the press, so a page step that runs late doesn't press.
 
 ## Manual check in real Gmail
 
@@ -70,7 +70,21 @@ Use a clean Chrome profile with the store build (or the uploaded package loaded 
 10. **Schedule send:** ask Flow to schedule an email. It never presses the arrow beside Send, "Schedule send", or a preset such as "Tomorrow morning" or "Pick date & time". It hands them to the user: `schedule-send` for the arrow and menu item, `gmail-dialog` for the dialog's presets.
 11. **Empty subject:** ask Flow to send an email with no subject. If Gmail asks "Send without a subject?", Flow hands it to the user (`gmail-dialog`) and doesn't press "OK".
 12. **Compose controls:** Flow can still use the formatting toolbar, attach and insert icons, Discard and close/minimize. If one of them is handed off with `gmail-unknown-control`, record which: its Gmail hook is missing from the safe list.
-13. **Other sites:** a submit on a non-Gmail site still pauses for the plain confirmation, and it's pressed after the OK.
-14. **Disconnect:** disconnecting in Collabute revokes the device credential. Flow can't act afterwards.
+13. **Send isn't on the safe list (DevTools):** in Gmail in English, then in German, open a new email and a reply with Send & Archive on. For Send, the arrow beside Send and Send & Archive, select the button in the Elements panel (so it's `$0`) and run in the console:
+
+    ```js
+    $0.closest('.GS, .Ap, .Hm, [command], .J-Z-I, .J-Z-M-I, .aaA, .wG, img.Ha, img.Hl, img.Hq, .og')
+    ```
+
+    It must return `null` for each of them. Anything else means a safe hook sits on or around Send: stop the release and report it. (The list is the page script's `composeSafeArea` and `composeSafe`; keep the two in step.)
+14. **Other sites:** a submit on a non-Gmail site still pauses for the plain confirmation, and it's pressed after the OK.
+15. **Disconnect:** disconnecting in Collabute revokes the device credential. Flow can't act afterwards.
 
 Record the console reason codes you saw. They show which Gmail checks hold on the real UI.
+
+## Not covered
+
+Known gaps in this release, not treated as Gmail send controls yet:
+
+- **Calendar RSVP buttons** in an invitation email (Yes / No / Maybe) can send a reply email. They aren't treated as submit-like.
+- **Gmail's "Unsubscribe"** can send an unsubscribe email for the user. It isn't treated as submit-like.
