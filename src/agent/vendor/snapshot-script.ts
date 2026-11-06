@@ -13,6 +13,9 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+// Types only: erased at build, so the serialized function stays self-contained.
+import type { BrowserDraftSkipReason } from "./types";
+
 export type PageOp =
   | "snapshot"
   | "describe"
@@ -30,6 +33,8 @@ export type PageOp =
   | "armClick"
   | "clickSeen"
   | "signInProbe"
+  | "gmailDraft"
+  | "pressIfDraft"
   | "location";
 
 export function collabutePageScript(op: PageOp, arg: any): any {
@@ -538,11 +543,14 @@ export function collabutePageScript(op: PageOp, arg: any): any {
         out.buttonType = buttonType(el);
         out.isFormDefault = out.buttonType === "submit" && isFormDefault(el);
       }
+      gmailFlags(out, [el], kind);
       return out;
     }
 
     if (kind === "radio") {
       const members = radioMembers(el).filter((m) => !isDisabled(m));
+      // [pre-release review] A radio's options are clicked too (browserFill).
+      gmailFlags(out, [el, ...members], kind);
       out.labels = groupLabels(el, members);
       out.options = members.map(radioOptionLabel).filter(Boolean).slice(0, 50);
       out.value = valueOf(el, kind);
@@ -559,8 +567,11 @@ export function collabutePageScript(op: PageOp, arg: any): any {
         .filter(Boolean)
         .slice(0, 80);
     }
-    if (kind === "checkbox") out.checked = checkboxChecked(el);
-    else out.value = cap(valueOf(el, kind), 500);
+    if (kind === "checkbox") {
+      out.checked = checkboxChecked(el);
+      // [pre-release review] browserFill clicks checkboxes too.
+      gmailFlags(out, [el], kind);
+    } else out.value = cap(valueOf(el, kind), 500);
     const max = (el as HTMLInputElement).maxLength;
     if (typeof max === "number" && max > 0) out.maxLength = max;
     return out;
@@ -882,6 +893,654 @@ export function collabutePageScript(op: PageOp, arg: any): any {
     else el.value = value;
   };
 
+  // ── Gmail draft: the compose around its own Send ─────────────────────────
+  // Every Gmail hook is here, so a Gmail change is a one-place fix. Unless
+  // marked otherwise they're InboxSDK's (github.com/InboxSDK/InboxSDK at
+  // 5c87965: views/gmail-compose-view.ts, gmail-compose-view/page-parser.ts,
+  // get-recipients.ts, gmail-driver/setup-compose-view-driver-stream.ts), and
+  // none is an English label, so they hold in every locale:
+  //   compose     the nearest [role=dialog] (popup, full screen) or
+  //               div[role=region] (inline reply) around the element that
+  //               holds a form, and exactly one subject and one body
+  //   send        .IZ .Up div > div[role=button], not .Uo (Send & Archive) or
+  //               [aria-haspopup=true] (the schedule menu); the only one there
+  //   sendArchive .IZ .Up div > div[role=button].Uo, Send & Archive (a
+  //               reply's); read and checked exactly like send
+  //   moreSend    .IZ .Up div > [role=button][aria-haspopup=true], the arrow
+  //               beside Send that opens the schedule menu
+  //   schedule    [selector=scheduledSend], the menu's "Schedule send"
+  //   subject     input[name=subjectbox]
+  //   body        .Ap [g_editable=true], read as plain text (innerText)
+  //   from        input[name="from"]; the From picker's choices are
+  //               div.J-M.jQjAxd.J-M-awS[role=menu] > div.SK.AX >
+  //               div[value][role=menuitem] (from-manager.ts). Without a
+  //               picker (one account) and without the input, from is "".
+  //   recipients  current UI: .GS .anm[name=to|cc|bcc] [role=listbox]
+  //               [role=option][data-name], the address on data-hovercard-id,
+  //               the name on data-name. No hidden inputs here: chips are the
+  //               truth. Older UI: the .GS tr holding textarea.vO[name=to] or
+  //               input[name=to], one .vR > input[type=hidden] per chip
+  //               ("Name <addr>").
+  //   cover       .aoD.hl, a reply's collapsed recipient summary. It doesn't
+  //               take chips out of the DOM, but if it shows a count the
+  //               chips don't match, the chips aren't trusted.
+  // From memory, NOT InboxSDK, so the least certain hooks here; if Gmail
+  // renames them, what they guard goes unnoticed:
+  //   attachment  [name=attach], .dL (and any img in the body)
+  //   trimmed     .ajR, the "show trimmed content" toggle of a quoted reply
+  //   compose     any Gmail dialog opened while a compose is open: the
+  //   dialog      schedule dialog (presets such as "Tomorrow morning", "Pick
+  //               date & time"), "Send without a subject?", "Send anyway",
+  //               Insert link. No hook is known, so it's matched loosely:
+  //               see composeDialog below. "A compose is open" is told
+  //               without the send hooks (a form plus a subject or editor).
+  //   safe        a compose's controls Flow may press without a pause
+  //   controls    (composeSafe): recipients (.GS), the body (.Ap), the
+  //               formatting toolbar (.J-Z-I, .J-Z-M-I), the bottom bar's
+  //               attach/insert icons (.aaA, .wG), the title bar's
+  //               close/minimize/full screen (.Hm, img.Ha/.Hl/.Hq), Discard
+  //               (.og). A miss only means a hand-off: any other button,
+  //               link, checkbox or radio in a compose is the user's
+  //               (gmail-unknown-control), so a renamed Send in any language
+  //               isn't pressed unasked. An area counts only with what it
+  //               holds in Gmail (composeSafeAreaHolds) and none of the
+  //               compose's bottom buttons; a control only on the element
+  //               itself, wrapping no other button, with no send-like text
+  //               (see unknownComposeControl).
+  //   compose     [review round 4] with no [role=dialog]/div[role=region]
+  //   fallback    compose anywhere on the page, the nearest ancestor holding
+  //               a form with a subject box or recipient field, and an
+  //               editor (composeRoot). Unverified on real Gmail: the
+  //               release guide's manual check records whether it's needed.
+  // Anything unsure is no draft. Flow in Chrome then hands the press to the
+  // user (they press Send in Gmail); it never asks a plain "Send?".
+  // The reason (DraftSkipReason) names a check, never an address or any text.
+  //
+  // Send controls (sendControl): send, Send & Archive ([role=button].Uo),
+  // every schedule control (scheduleControl) and every compose dialog's
+  // control (composeDialog) are submit-like whatever their label says, since
+  // the label is localized ("Senden", "ارسال", "送信") and SUBMIT_TEXT only
+  // knows English. describe() reports them as gmailSend; schedule controls
+  // also as gmailSchedule and dialog controls as gmailDialog, which Flow
+  // never presses (it hands them to the user). A missed hook here means a
+  // click without approval, so these are matched loosely (anywhere on the
+  // page), and any other compose button is gmailUnknownControl.
+  const GMAIL = {
+    composeRoot: "[role=dialog], div[role=region]",
+    send: ".IZ .Up div > div[role=button]:not(.Uo):not([aria-haspopup=true])",
+    // [store review] Send & Archive inside a compose's own toolbar.
+    sendArchive: ".IZ .Up div > div[role=button].Uo:not([aria-haspopup=true])",
+    moreSend: ".IZ .Up div > [role=button][aria-haspopup=true], .IZ .Up .hG[role=button]",
+    subject: "input[name=subjectbox]",
+    body: ".Ap [g_editable=true]",
+    from: 'input[name="from"]',
+    // [store review] The From picker's choices: present only with several aliases.
+    fromChoice: "div.J-M.jQjAxd.J-M-awS[role=menu] > div.SK.AX > div[value][role=menuitem]",
+    fields: ["to", "cc", "bcc"],
+    recipients: ".GS",
+    row: (field: string) => `.anm[name="${field}"]`,
+    listbox: "[role=listbox]",
+    chip: "[role=option]",
+    oldBox: (field: string) => `textarea.vO[name="${field}"], input[name="${field}"]`,
+    oldChip: ".vR",
+    oldChipInput: "input[type=hidden]",
+    cover: ".aoD.hl",
+    attachment: "[name=attach], .dL",
+    trimmed: ".ajR",
+    sendAndArchive: "[role=button].Uo",
+    // [store review] InboxSDK's getScheduleSendButton: any element, not only a menuitem.
+    scheduleSend: "[selector=scheduledSend]",
+    dialog: "[role=dialog], [role=alertdialog]",
+    // Every chip or token a recipient area can hold, read or not.
+    recipientToken: "[role=option], .vR, [data-hovercard-id]",
+    // [final review] What carries a person's name, an address or a file name
+    // rather than a control's label: chips, suggestions, attachment chips.
+    // (Every [role=option], so every suggestion of a [role=listbox], is a recipientToken.)
+    namedItem: "[role=option], .vR, [data-hovercard-id], .dL",
+    // [pre-release review] Areas, and controls, of a compose that never send.
+    composeSafeArea: ".GS, .Ap, .Hm",
+    // [review round 4] What each area holds in Gmail; without it, it's not that area.
+    composeSafeAreaHolds: {
+      GS: '.anm[name], [role=listbox], textarea.vO',
+      Ap: "[g_editable=true]",
+      Hm: "img.Ha, img.Hl, img.Hq",
+    } as Record<string, string>,
+    // [review round 4] No [command]: which values Gmail uses isn't known, and
+    // its formatting buttons carry the toolbar classes (.J-Z-I, .J-Z-M-I) too.
+    composeSafe: ".J-Z-I, .J-Z-M-I, .aaA, .wG, img.Ha, img.Hl, img.Hq, .og",
+    // [review round 3] What makes a compose root a compose, send hooks aside.
+    composeEditor: "input[name=subjectbox], [g_editable=true], [contenteditable=''], [contenteditable=true]",
+    // [review round 4] An editor (the body), and a field only a compose's form holds.
+    bodyEditor: "[g_editable=true], [contenteditable=''], [contenteditable=true]",
+    composeField:
+      'input[name=subjectbox], .anm[name], textarea.vO, input[name="to"], input[name="cc"], input[name="bcc"]',
+    // Anything a click could press, to tell a safe control from a wrapper.
+    clickable:
+      "button, a[href], input[type=button], input[type=submit], [role=button], [role=link], [role=menuitem], " +
+      '[role=checkbox], [role=radio], [role=option], [tabindex]:not([tabindex^="-"])',
+  };
+  // [review round 4] "Send" in Gmail's languages, matched on a control's text
+  // and labels. Whole words in scripts with spaces; substrings in the rest.
+  const SEND_TEXT = new RegExp(
+    "(?<![\\p{L}\\p{N}\\p{M}])(?:" +
+      [
+        "send", "sende", "senda", "senden", "absenden", "versenden", "envoyer", "envoi", "enviar", "envia",
+        "envie", "envíe", "invia", "inviare", "invio", "verzenden", "verzend", "versturen", "verstuur",
+        "skicka", "lähetä", "küldés", "küld", "gönder", "göndər", "wyślij", "wysłać", "odeslat", "odeslání",
+        "odoslať", "poslať", "pošlji", "pošalji", "trimite", "trimiteți", "saada", "sūtīt", "siųsti",
+        "bidali", "dërgo", "kirim", "hantar", "ipadala", "gửi", "tuma", "stuur", "yuborish", "отправить",
+        "отправка", "отправь", "надіслати", "надіслать", "изпрати", "изпращане", "пошаљи", "испрати",
+        "илгээх", "жіберу", "αποστολή", "στείλε", "שלח", "שליחה", "إرسال", "ارسال", "أرسل", "بفرست",
+        "بھیجیں", "भेजें", "भेजो", "पाठवा", "পাঠান", "পাঠাও", "ਭੇਜੋ", "મોકલો", "அனுப்பு", "పంపు", "పంపండి",
+        "ಕಳುಹಿಸಿ", "അയയ്ക്കുക", "යවන්න", "გაგზავნა", "ուղարկել", "ላክ",
+      ].join("|") +
+      ")(?![\\p{L}\\p{N}\\p{M}])|" +
+      ["送信", "发送", "發送", "传送", "傳送", "寄出", "送出", "보내기", "전송", "ส่ง", "ສົ່ງ", "ផ្ញើ", "ပို့"].join("|"),
+    "iu",
+  );
+  const sendText = (el: Element): boolean =>
+    [
+      el.getAttribute("aria-label"),
+      el.getAttribute("title"),
+      el.getAttribute("data-tooltip"),
+      el.getAttribute("alt"),
+      cap(norm(el.textContent), 200),
+    ].some((text) => Boolean(text) && SEND_TEXT.test(norm(text)));
+  // [final review] An area's send-text scan: only the labels of its controls
+  // (aria-label, title, data-tooltip, alt) and the text a control shows itself
+  // (not a nested control's, nor a chip's, a suggestion's or an attachment's).
+  // Anything that is or sits inside a chip, a suggestion or an attachment chip
+  // carries a name, not a label ("Saada Ahmed", "전송희", "send-list.pdf"), and
+  // isn't scanned at all.
+  const controlSendText = (el: Element): boolean => {
+    if (el.closest(GMAIL.namedItem)) return false;
+    const labels = [el.getAttribute("aria-label"), el.getAttribute("title"), el.getAttribute("data-tooltip"), el.getAttribute("alt")];
+    let own = "";
+    const walker = el.ownerDocument.createTreeWalker(el, 4 /* NodeFilter.SHOW_TEXT */);
+    for (let node = walker.nextNode(); node && own.length < 400; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest(GMAIL.clickable) !== el || parent.closest(GMAIL.namedItem)) continue;
+      own += ` ${node.nodeValue ?? ""}`;
+    }
+    return [...labels, cap(norm(own), 200)].some((text) => Boolean(text) && SEND_TEXT.test(norm(text)));
+  };
+  const isGmail = (): boolean => location.protocol === "https:" && location.hostname === "mail.google.com";
+  // [review round 3] A compose, told without Gmail's send hooks (they may be
+  // renamed): a compose root holding a form and a subject box or an editor.
+  const holdsCompose = (node: Element): boolean =>
+    Boolean(node.querySelector("form")) && Boolean(node.querySelector(GMAIL.composeEditor));
+  // [review round 4] The page's composes as seen without a [role=dialog] or
+  // div[role=region] around them: a form holding a subject box or recipient
+  // field, paired with an editor. [final review] Only an editor held by one
+  // of the form's ancestors up to COMPOSE_REACH levels above it: a stray
+  // search form and an unrelated editor elsewhere on the page aren't a
+  // compose. Read once per call (the page doesn't change within one).
+  const COMPOSE_REACH = 6;
+  type LooseCompose = { form: Element; editor: Element };
+  const pageComposeCache = new WeakMap<Document, { roleRoot: boolean; composes: LooseCompose[] }>();
+  const pageComposes = (doc: Document) => {
+    let page = pageComposeCache.get(doc);
+    if (!page) {
+      const editors = Array.from(doc.querySelectorAll(GMAIL.bodyEditor));
+      const composes: LooseCompose[] = [];
+      for (const form of Array.from(doc.querySelectorAll("form")).filter((f) => f.querySelector(GMAIL.composeField))) {
+        let node = form.parentElement;
+        for (let level = 1; node && level <= COMPOSE_REACH; level++, node = node.parentElement) {
+          const held = editors.filter((e) => node!.contains(e));
+          if (held.length) {
+            composes.push(...held.map((editor) => ({ form, editor })));
+            break;
+          }
+        }
+      }
+      page = { roleRoot: Array.from(doc.querySelectorAll(GMAIL.composeRoot)).some(holdsCompose), composes };
+      pageComposeCache.set(doc, page);
+    }
+    return page;
+  };
+  // A node holding a compose by the fallback: a paired form and editor.
+  const holdsLooseCompose = (node: Element, page: ReturnType<typeof pageComposes>): boolean =>
+    page.composes.some((c) => node.contains(c.form) && node.contains(c.editor));
+  // [store review] A dialog opened while composing: the schedule dialog
+  // (presets, "Pick date & time", its own "Schedule send"), "Send without
+  // a subject?" ("Send anyway"), Insert link. Their markup isn't known, so:
+  // any Gmail dialog that isn't a compose, while a compose is open
+  // somewhere on the page. [pre-release review] Reported as its own flag
+  // (gmailDialog), not as Schedule send: which dialog it is can't be told.
+  // Flow hands its buttons to the user: one could send. [review round 3]
+  // "A compose is open" no longer needs the send toolbar (.IZ .Up): with
+  // renamed hooks no dialog would be flagged.
+  const composeDialog = (el: Element): boolean => {
+    if (!isGmail()) return false;
+    const dialog = el.closest(GMAIL.dialog);
+    if (!dialog || holdsCompose(dialog) || dialog.querySelector(".IZ .Up")) return false;
+    if (dialog.closest("form") || dialog.closest(".IZ")) return false;
+    if (Array.from(el.ownerDocument.querySelectorAll(GMAIL.composeRoot)).some((node) => !dialog.contains(node) && holdsCompose(node))) {
+      return true;
+    }
+    // [review round 4] Or a compose without the role wrapper (composeRoot's
+    // fallback). [final review] A paired form and editor, as there.
+    const page = pageComposes(el.ownerDocument);
+    return page.composes.some((c) => !dialog.contains(c.form) && !dialog.contains(c.editor));
+  };
+  // [store review] Schedule send: the arrow beside Send and its menu item.
+  // Flow never presses these.
+  const scheduleControl = (el: Element): boolean =>
+    isGmail() && el.matches([GMAIL.moreSend, GMAIL.scheduleSend].join(", "));
+  // One of Gmail's own send controls (see above), or a compose dialog's
+  // button, on Gmail only.
+  const sendControl = (el: Element): boolean =>
+    isGmail() && (el.matches([GMAIL.send, GMAIL.sendAndArchive].join(", ")) || scheduleControl(el) || composeDialog(el));
+  // [pre-release review] A button inside a compose that's neither a send
+  // control nor a known safe one (see "safe controls" above): if Gmail
+  // renames its hooks, Send in any language lands here, so it's the user's.
+  // [review round 3] A safe match counts only inside the compose (an
+  // ancestor of the compose matching a safe hook made everything safe), and
+  // never in or around the send cluster (.IZ .Up). [review round 4] With
+  // .IZ renamed too, the send cluster can't be told by its hooks, so:
+  //   - an area (.GS, .Ap, .Hm) must hold what it holds in Gmail
+  //     (composeSafeAreaHolds), and neither the form, the subject, any of the
+  //     compose's last button group (bottomButtons: where Send sits) nor
+  //     several buttons of which one reads as "send" in any language;
+  //   - a control counts only on the element itself (never an ancestor),
+  //     wraps no other button and doesn't read as "send";
+  //   - anything in a dialog inside the compose is never safe;
+  //   - a recipient suggestion (an option of the listbox a recipient input
+  //     controls) is safe wherever in the compose its list sits.
+  const unknownComposeControl = (el: Element): boolean => {
+    if (!isGmail() || sendControl(el)) return false;
+    const root = composeRoot(el);
+    if (!root) return false;
+    if (inComposeDialog(el)) return true;
+    const inCompose = (match: Element | null): match is Element => Boolean(match) && match !== root && root.contains(match);
+    const sendCluster = Array.from(root.querySelectorAll(".IZ .Up"));
+    const nearSend = (match: Element) => sendCluster.some((c) => c.contains(match) || match.contains(c));
+    const area = el.closest(GMAIL.composeSafeArea);
+    if (inCompose(area) && !nearSend(area) && !area.closest(".IZ") && safeArea(area, root)) return false;
+    if (recipientSuggestion(el, root)) return false;
+    const safeControl =
+      el.matches(GMAIL.composeSafe) && inCompose(el) && !nearSend(el) && !el.querySelector(GMAIL.clickable) && !sendText(el);
+    return !safeControl;
+  };
+  // [review round 4] Inside a dialog that sits strictly inside a compose
+  // (one opened in the form, the body or the toolbar). [final review] A
+  // dialog that is itself a compose (or wraps one, such as the popup's own
+  // [role=dialog] inside an outer role wrapper) isn't a nested dialog.
+  const inComposeDialog = (el: Element): boolean => {
+    const page = pageComposes(el.ownerDocument);
+    for (let d = el.closest(GMAIL.dialog); d; d = d.parentElement?.closest(GMAIL.dialog) ?? null) {
+      if (holdsCompose(d) || holdsLooseCompose(d, page)) continue;
+      const outer = d.parentElement ? composeRoot(d.parentElement) : null;
+      if (outer && (holdsCompose(outer) || holdsLooseCompose(outer, page))) return true;
+    }
+    return false;
+  };
+  const inEditor = (el: Element): boolean => Boolean(el.closest(GMAIL.bodyEditor));
+  // [review round 4] The compose's last button group: the last control
+  // outside the body and outside menus, lists and dialogs, and the controls
+  // of its nearest ancestor holding several (never one holding the form, the
+  // subject or the body). In Gmail it's the bottom bar, where Send sits.
+  const bottomCache = new WeakMap<Element, Element[]>();
+  const bottomButtons = (root: Element): Element[] => {
+    const cached = bottomCache.get(root);
+    if (cached) return cached;
+    const buttons = Array.from(root.querySelectorAll(GMAIL.clickable)).filter((b) => !inEditor(b));
+    const bar = buttons.filter((b) => !b.closest("[role=menu], [role=listbox]") && !(b.closest(GMAIL.dialog) && root.contains(b.closest(GMAIL.dialog))));
+    const last = bar[bar.length - 1];
+    let group: Element[] = last ? [last] : [];
+    for (let node = last?.parentElement ?? null; node && node !== root; node = node.parentElement) {
+      if (node.querySelector(`form, ${GMAIL.subject}, ${GMAIL.bodyEditor}`)) break;
+      const held = buttons.filter((b) => node.contains(b));
+      if (held.length > 1) {
+        group = held;
+        break;
+      }
+    }
+    bottomCache.set(root, group);
+    return group;
+  };
+  // [review round 4] An area that's really that area: see unknownComposeControl.
+  const safeArea = (area: Element, root: Element): boolean => {
+    if (area.querySelector(`form, .IZ, ${GMAIL.subject}`)) return false;
+    for (const [name, holds] of Object.entries(GMAIL.composeSafeAreaHolds)) {
+      if (area.classList.contains(name) && !area.querySelector(holds)) return false;
+    }
+    if (bottomButtons(root).some((b) => area.contains(b))) return false;
+    const buttons = Array.from(area.querySelectorAll(GMAIL.clickable)).filter((b) => !inEditor(b));
+    // [final review] Labels only, chips, suggestions and attachments skipped: see controlSendText.
+    return !(buttons.length > 1 && buttons.some(controlSendText));
+  };
+  // [review round 4] An option of the listbox a recipient input (in a real
+  // .GS of this compose) controls or owns: picking an autocomplete suggestion.
+  // [final review] Its text isn't checked: it's a person's name or address
+  // ("Saada Ahmed", "send@acme.com"), and an option of that list is never a Send.
+  const recipientSuggestion = (el: Element, root: Element): boolean => {
+    const listbox = el.matches("[role=option]") ? el.closest("[role=listbox]") : null;
+    if (!listbox?.id || !root.contains(listbox) || el.querySelector(GMAIL.clickable)) return false;
+    return Array.from(root.querySelectorAll(`${GMAIL.recipients} input`)).some((input) => {
+      const area = input.closest(GMAIL.composeSafeArea);
+      const ids = `${input.getAttribute("aria-controls") ?? ""} ${input.getAttribute("aria-owns") ?? ""}`.split(/\s+/);
+      return Boolean(area) && area !== root && root.contains(area!) && safeArea(area!, root) && ids.includes(listbox.id);
+    });
+  };
+  // describe()'s Gmail flags for a control and, for a radio group, its
+  // options: any one flagged flags the element.
+  const gmailFlags = (out: any, targets: Element[], kind: Kind) => {
+    if (targets.some(sendControl)) out.gmailSend = true;
+    // [store review] Schedule send: Flow hands it to the user, never presses it.
+    if (targets.some(scheduleControl)) out.gmailSchedule = true;
+    if (targets.some(composeDialog)) out.gmailDialog = true;
+    // [review round 3] Links, checkboxes and radios are clicked too.
+    const clicked = kind === "button" || kind === "link" || kind === "checkbox" || kind === "radio";
+    if (clicked && !out.gmailSend && targets.some(unknownComposeControl)) out.gmailUnknownControl = true;
+  };
+  type DraftSkip = BrowserDraftSkipReason;
+  type DraftRead = { site: "gmail"; from: string; to: string[]; cc: string[]; bcc: string[]; subject: string; body: string };
+  class Skip {
+    constructor(readonly reason: DraftSkip) {}
+  }
+  const TYPABLE =
+    "input:not([type]), input[type=''], input[type=text], input[type=email], input[type=search], input[type=url], input[type=tel], " +
+    "textarea, [contenteditable=''], [contenteditable='true'], [contenteditable='plaintext-only']";
+  // Control, format (direction marks, zero-width), line/paragraph separators,
+  // and everything else Unicode says renders as nothing (fillers, variation selectors).
+  const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
+  const isAddress = (value: string): boolean => /^[^\s@<>",;:]+@[^\s@<>",;:]+\.[^\s@<>",;:]+$/.test(value);
+  // A name that could pass for an address or reorder the card is dropped.
+  const recipientText = (address: string, name: string): string =>
+    name && !/[<>@]/.test(name) && !INVISIBLE.test(name) && name.toLowerCase() !== address.toLowerCase()
+      ? `${name} <${address}>`
+      : address;
+  const checkedAddress = (raw: string | null, fail: DraftSkip): string => {
+    const value = (raw ?? "").trim();
+    if (INVISIBLE.test(value)) throw new Skip("address-invisible");
+    if (!isAddress(value)) throw new Skip(fail);
+    return value;
+  };
+  // "Name <addr>", "\"Name, Jr.\" <addr>" or "addr". Anything that could be
+  // two recipients (a bare comma, a second <, an @ in an unquoted name) fails.
+  const parseRecipient = (value: string, fail: DraftSkip): string => {
+    const angled = /^(.*?)\s*<([^<>]*)>$/s.exec(value.trim());
+    if (!angled) return checkedAddress(value, fail);
+    const address = checkedAddress(angled[2], fail);
+    const raw = angled[1].trim();
+    const quoted = /^"([^"]*)"$/.exec(raw);
+    if (quoted ? /[<>]/.test(quoted[1]) : /[<>",;@]/.test(raw)) throw new Skip(fail);
+    return recipientText(address, norm(quoted ? quoted[1] : raw));
+  };
+  const unique = <T,>(items: T[]): T[] => Array.from(new Set(items));
+  // Shown, as far as inline and computed styles say, up to the compose.
+  const shown = (el: Element, root: Element): boolean => {
+    const view = el.ownerDocument.defaultView;
+    for (let node: Element | null = el; node && node !== root.parentElement; node = node.parentElement) {
+      if (node.hasAttribute("hidden") || node.getAttribute("aria-hidden") === "true") return false;
+      const style = view?.getComputedStyle(node);
+      if (style && (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse")) {
+        return false;
+      }
+    }
+    return true;
+  };
+  // The nearest compose root around el that holds a form. [review round 4]
+  // On Gmail with no such root holding a compose anywhere on the page (a
+  // full-page ?view=cm compose, or a popped-out one, should Gmail drop the
+  // role wrapper): the nearest ancestor holding a form with a subject box or
+  // recipient field, and an editor. Too wide a root only hands controls off.
+  const composeRoot = (el: Element): Element | null => {
+    for (let node = el.closest(GMAIL.composeRoot); node; node = node.parentElement?.closest(GMAIL.composeRoot) ?? null) {
+      if (node.querySelector("form")) return node;
+    }
+    if (!isGmail()) return null;
+    const page = pageComposes(el.ownerDocument);
+    if (page.roleRoot || !page.composes.length) return null;
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      if (holdsLooseCompose(node, page)) return node;
+    }
+    return null;
+  };
+  // The compose's recipient areas (.GS), outside the body.
+  const recipientSections = (root: Element, body: Element): Element[] =>
+    Array.from(root.querySelectorAll(GMAIL.recipients)).filter((n) => !body.contains(n));
+  // A field's chips: the current UI's row, else the older UI's. [store
+  // review] Every chip it reads (or judges empty) goes into `seen`, so
+  // checkAllChipsRead can tell a chip no field accounts for.
+  const fieldRecipients = (root: Element, body: Element, field: string, seen: Set<Element>): string[] => {
+    const outsideBody = (n: Element) => !body.contains(n);
+    const sections = recipientSections(root, body);
+    const inSections = (selector: string) =>
+      unique(sections.flatMap((s) => Array.from(s.querySelectorAll(selector)))).filter(outsideBody);
+    const rows = inSections(GMAIL.row(field));
+    // Older UI: a typing box (or a chip's hidden input) whose tr is in .GS.
+    const oldRows = unique(
+      inSections(GMAIL.oldBox(field))
+        .map((box) => box.closest("tr"))
+        .filter((tr): tr is HTMLTableRowElement => Boolean(tr) && sections.some((s) => s.contains(tr))),
+    );
+    if (rows.length + oldRows.length > 1) throw new Skip("recipient-row");
+    if (rows.length === 1) {
+      // As for the older UI: a row that wraps another field's row, the
+      // subject or the body isn't one field's row.
+      const others = [
+        ...GMAIL.fields.filter((f) => f !== field).map((f) => GMAIL.row(f)),
+        GMAIL.subject,
+        GMAIL.body,
+      ].join(", ");
+      if (rows[0].querySelector(others) || rows[0].contains(body)) throw new Skip("recipient-row");
+      const listboxes = Array.from(rows[0].querySelectorAll(GMAIL.listbox));
+      if (listboxes.length > 1) throw new Skip("recipient-row");
+      if (!listboxes.length) {
+        if (rows[0].querySelector(GMAIL.chip)) throw new Skip("recipient-row");
+        return [];
+      }
+      return Array.from(listboxes[0].querySelectorAll(GMAIL.chip)).map((chip) => {
+        seen.add(chip);
+        // InboxSDK reads [role=option][data-name]; any other option that
+        // holds an address or text is a chip we can't read.
+        if (!chip.hasAttribute("data-name")) {
+          if (chip.hasAttribute("data-hovercard-id") || norm(chip.textContent)) throw new Skip("chip-without-address");
+          return null;
+        }
+        const address = checkedAddress(chip.getAttribute("data-hovercard-id"), "chip-without-address");
+        return recipientText(address, norm(chip.getAttribute("data-name")));
+      }).filter((r): r is string => r !== null);
+    }
+    if (oldRows.length === 1) {
+      const row = oldRows[0];
+      const others = [
+        ...GMAIL.fields.filter((f) => f !== field).map((f) => GMAIL.oldBox(f)),
+        GMAIL.row(field),
+        GMAIL.subject,
+        GMAIL.body,
+      ].join(", ");
+      if (row.querySelector(others)) throw new Skip("recipient-row");
+      return Array.from(row.querySelectorAll(GMAIL.oldChip)).map((chip) => {
+        seen.add(chip);
+        const inputs = Array.from(chip.children).filter((c) => c.matches(GMAIL.oldChipInput));
+        if (inputs.length !== 1) throw new Skip("chip-without-address");
+        if (inputs[0].getAttribute("name") !== field) throw new Skip("recipient-row");
+        return parseRecipient((inputs[0] as HTMLInputElement).value, "chip-without-address");
+      });
+    }
+    return [];
+  };
+  // [store review] Every chip or token in the recipient area must be one a
+  // field read: a row we couldn't place (a renamed Bcc row, a new UI) would
+  // otherwise hide its recipients from the card while Gmail sends to them.
+  // A token inside a chip (its address span) counts as that chip.
+  // [pre-release review] A token in the collapsed summary (cover, "To:
+  // Alice, Bob") isn't a chip: checkCover holds it to the chips instead.
+  // [review round 3] Only a summary inside this recipient area that holds
+  // no recipient row or listbox: a "summary" around the rows isn't one.
+  const inSummary = (section: Element, token: Element): boolean => {
+    const cover = token.closest(GMAIL.cover);
+    if (!cover || !section.contains(cover)) return false;
+    const rows = [GMAIL.listbox, ...GMAIL.fields.flatMap((f) => [GMAIL.row(f), GMAIL.oldBox(f)])].join(", ");
+    return !cover.querySelector(rows);
+  };
+  const checkAllChipsRead = (root: Element, body: Element, seen: Set<Element>) => {
+    for (const section of recipientSections(root, body)) {
+      for (const token of Array.from(section.querySelectorAll(GMAIL.recipientToken))) {
+        if (body.contains(token) || inSummary(section, token)) continue;
+        const chip = token.closest(`${GMAIL.chip}, ${GMAIL.oldChip}`) ?? token;
+        if (!seen.has(chip)) throw new Skip("recipient-row");
+      }
+    }
+  };
+  // [store review] From, decided from the DOM: the From input when there is
+  // one; a compose whose From picker is present (several aliases) must have
+  // a readable From that is one of the picker's choices, else it fails. A
+  // compose with neither (one account, no picker) keeps from "".
+  const readFrom = (root: Element, body: Element): string => {
+    const froms = Array.from(root.querySelectorAll(GMAIL.from)).filter((n) => !body.contains(n));
+    const choices = Array.from(root.querySelectorAll(GMAIL.fromChoice)).filter((n) => !body.contains(n));
+    if (froms.length > 1) throw new Skip("from-unreadable");
+    if (!froms.length) {
+      if (choices.length) throw new Skip("from-unreadable");
+      return "";
+    }
+    const from = parseRecipient((froms[0] as HTMLInputElement).value, "from-unreadable");
+    if (choices.length) {
+      const address = (/<([^<>]+)>$/.exec(from)?.[1] ?? from).toLowerCase();
+      const listed = choices.some((c) => norm(c.getAttribute("value")).toLowerCase() === address);
+      if (!listed) throw new Skip("from-unreadable");
+    }
+    return from;
+  };
+  // A shown collapsed summary must agree with the chips: every address it
+  // names is one, and with a "+N", it names all of them.
+  const checkCover = (root: Element, body: Element, recipients: string[]) => {
+    const addresses = new Set(recipients.map((r) => (/<([^<>]+)>$/.exec(r)?.[1] ?? r).toLowerCase()));
+    for (const cover of Array.from(root.querySelectorAll(GMAIL.cover))) {
+      if (body.contains(cover) || !shown(cover, root)) continue;
+      const named = unique(
+        Array.from(cover.querySelectorAll("[email]")).map((n) => norm(n.getAttribute("email")).toLowerCase()),
+      );
+      const more = /\+\s*(\d+)/.exec(cover.textContent ?? "");
+      if (!named.length && !more) continue;
+      if (named.some((a) => !addresses.has(a))) throw new Skip("recipient-count");
+      if (named.length + (more ? Number(more[1]) : 0) !== addresses.size) throw new Skip("recipient-count");
+    }
+  };
+  // Content the card wouldn't show but Gmail would send.
+  const checkBody = (root: Element, body: Element) => {
+    if (body.querySelector("img") || Array.from(root.querySelectorAll(GMAIL.attachment)).length) {
+      throw new Skip("attachment");
+    }
+    if (Array.from(root.querySelectorAll(GMAIL.trimmed)).some((t) => shown(t, root))) throw new Skip("hidden-content");
+    if (body.querySelector("[hidden], [aria-hidden=true], style, script, template, noscript")) {
+      throw new Skip("hidden-content");
+    }
+    const view = body.ownerDocument.defaultView;
+    for (const el of Array.from(body.querySelectorAll("[style]"))) {
+      const style = view?.getComputedStyle(el);
+      if (!style) continue;
+      const zero = (value: string) => value !== "" && parseFloat(value) === 0;
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        style.visibility === "collapse" ||
+        zero(style.opacity) ||
+        zero(style.fontSize) ||
+        ((zero(style.height) || zero(style.maxHeight)) && style.overflow !== "" && style.overflow !== "visible")
+      ) {
+        throw new Skip("hidden-content");
+      }
+    }
+    // What innerText leaves out (display: none and the like) is hidden too.
+    const squeeze = (value: string | null | undefined) => (value ?? "").replace(/\s+/g, "");
+    if (squeeze((body as HTMLElement).innerText) !== squeeze(body.textContent)) throw new Skip("hidden-content");
+  };
+  // [store review] A link's target, unless its text already says it.
+  const linkTarget = (a: Element): string | null => {
+    const raw = (a.getAttribute("href") ?? "").trim();
+    const href = (a as HTMLAnchorElement).href || raw;
+    if (!href) return null;
+    const text = norm(a.textContent);
+    if (text === href || text === raw || `mailto:${text}` === href || `${text}/` === href) return null;
+    return href;
+  };
+  // The body as plain text (innerText), with each link's target after it as
+  // "text <href>" [store review], so the card shows, and the hash covers,
+  // where links go. No DOM is changed: the insertion point is found by
+  // counting non-space characters up to the link's end (a Range over the
+  // DOM), which match innerText's one to one because checkBody already
+  // made sure innerText and textContent differ only in whitespace.
+  const plainText = (el: Element): string => {
+    const html = el as HTMLElement;
+    let text = typeof html.innerText === "string" ? html.innerText : el.textContent || "";
+    const inserts: { at: number; text: string }[] = [];
+    for (const a of Array.from(el.querySelectorAll("a[href]"))) {
+      const href = linkTarget(a);
+      if (!href) continue;
+      const range = el.ownerDocument.createRange();
+      range.setStart(el, 0);
+      range.setEndAfter(a);
+      const solid = range.toString().replace(/\s+/g, "").length;
+      // Index in text just after its solid-th non-space character.
+      let at = 0;
+      let count = 0;
+      for (; at < text.length && count < solid; at += 1) {
+        if (!/\s/.test(text[at])) count += 1;
+      }
+      // innerText has fewer characters than the DOM: something is hidden.
+      if (count < solid) throw new Skip("hidden-content");
+      inserts.push({ at, text: ` <${href}>` });
+    }
+    for (const insert of inserts.sort((x, y) => y.at - x.at)) {
+      text = text.slice(0, insert.at) + insert.text + text.slice(insert.at);
+    }
+    return text.replace(/\u00a0/g, " ").replace(/\r\n?/g, "\n").replace(/\s+$/, "");
+  };
+  const readGmailDraft = (el: Element | null): DraftRead => {
+    if (!isGmail()) throw new Skip("not-gmail");
+    if (!el) throw new Skip("no-element");
+    // [store review] Send & Archive is read and checked exactly like Send.
+    const control = el.matches(GMAIL.send) ? GMAIL.send : el.matches(GMAIL.sendArchive) ? GMAIL.sendArchive : null;
+    if (!control) throw new Skip("not-send");
+    const root = composeRoot(el);
+    if (!root) throw new Skip("no-compose");
+    const subjects = Array.from(root.querySelectorAll(GMAIL.subject));
+    const bodies = Array.from(root.querySelectorAll(GMAIL.body)).filter((b) => root.contains(b.closest(".Ap")));
+    if (subjects.length !== 1 || bodies.length !== 1) throw new Skip("compose-ambiguous");
+    const subject = subjects[0] as HTMLInputElement;
+    const body = bodies[0];
+    if (body.contains(el)) throw new Skip("not-send");
+    const sends = Array.from(root.querySelectorAll(control)).filter(
+      (s) => !body.contains(s) && root.contains(s.closest(".Up")?.closest(".IZ") ?? null),
+    );
+    if (!sends.includes(el)) throw new Skip("not-send");
+    if (sends.length !== 1) throw new Skip("send-ambiguous");
+    // Text still typed in any box but the subject and body (an unconfirmed
+    // recipient) may or may not be sent.
+    for (const box of Array.from(root.querySelectorAll(TYPABLE))) {
+      if (box === subject || body.contains(box) || box.contains(body)) continue;
+      const typed =
+        box.tagName === "INPUT" || box.tagName === "TEXTAREA" ? (box as HTMLInputElement).value : box.textContent;
+      if (norm(typed)) throw new Skip("typed-text");
+    }
+    const from = readFrom(root, body);
+    const seen = new Set<Element>();
+    const [to, cc, bcc] = GMAIL.fields.map((field) => fieldRecipients(root, body, field, seen));
+    checkAllChipsRead(root, body, seen);
+    if (to.length + cc.length + bcc.length === 0) throw new Skip("no-recipient");
+    checkCover(root, body, [...to, ...cc, ...bcc]);
+    checkBody(root, body);
+    return { site: "gmail", from, to, cc, bcc, subject: subject.value, body: plainText(body) };
+  };
+  const gmailDraft = (el: Element | null): { draft: DraftRead } | { skipped: DraftSkip } => {
+    try {
+      return { draft: readGmailDraft(el) };
+    } catch (error) {
+      // Anything else that throws is a page we didn't expect: no draft either.
+      return { skipped: error instanceof Skip ? error.reason : "page-error" };
+    }
+  };
+  // The string the hash is taken of, and pressIfDraft compares.
+  const draftJson = (d: DraftRead): string => JSON.stringify([d.from, d.to, d.cc, d.bcc, d.subject, d.body]);
+  // [pre-release review] arg.deadline (epoch ms): the caller's time is up,
+  // and a press now would come after it answered TIMEOUT. None: no limit.
+  const pastDeadline = (a: any): boolean => typeof a?.deadline === "number" && Date.now() >= a.deadline;
+
   collectDocs(document, 0);
   initRefs();
 
@@ -986,6 +1645,7 @@ export function collabutePageScript(op: PageOp, arg: any): any {
     case "domClick": {
       const el = findRef(String(arg?.ref ?? "")) as HTMLElement | null;
       if (!el) return { ok: false };
+      if (pastDeadline(arg)) return { ok: false, timedOut: true };
       let clickable: HTMLElement = el;
       if (kindOf(el) === "radio") {
         const members = radioMembers(el).filter((m) => !isDisabled(m));
@@ -993,6 +1653,7 @@ export function collabutePageScript(op: PageOp, arg: any): any {
         if (index < 0) return { ok: false };
         clickable = members[index] as HTMLElement;
       }
+      if (pastDeadline(arg)) return { ok: false, timedOut: true };
       pressLikeAUser(clickable);
       return { ok: true };
     }
@@ -1101,6 +1762,26 @@ export function collabutePageScript(op: PageOp, arg: any): any {
         if (norm(rootText(doc)).toLowerCase().includes(wanted)) return { found: true };
       }
       return { found: false };
+    }
+    case "gmailDraft":
+      // { draft } around arg.ref, which must be its compose's Send, or { skipped }.
+      return gmailDraft(findRef(String(arg?.ref ?? "")));
+    case "pressIfDraft": {
+      // Approved Send (or Send & Archive), one synchronous step: re-read the
+      // draft, and press only if it is still exactly arg.expected (draftJson
+      // of the approved read, link targets included). Nothing can run
+      // between the compare and the click.
+      const el = findRef(String(arg?.ref ?? ""));
+      // [pre-release review] Never Schedule send or a dialog's button,
+      // whatever the send selectors match.
+      if (el && (scheduleControl(el) || composeDialog(el))) return { pressed: false, skipped: "not-send" };
+      const read = gmailDraft(el);
+      if ("skipped" in read) return { pressed: false, skipped: read.skipped };
+      if (draftJson(read.draft) !== String(arg?.expected ?? "")) return { pressed: false, skipped: "changed" };
+      // [pre-release review] Checked last, right before the press.
+      if (pastDeadline(arg)) return { pressed: false, timedOut: true };
+      pressLikeAUser(el as HTMLElement);
+      return { pressed: true };
     }
     case "markFilled": {
       const refs: string[] = Array.isArray(arg?.refs) ? arg.refs : [];

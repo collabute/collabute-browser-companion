@@ -53,6 +53,23 @@ export interface RawElement {
   buttonType?: string;
   // The form's implicit default (first) submit button.
   isFormDefault?: boolean;
+  // Gmail's Send, Send & Archive or Schedule send, found by Gmail's own hooks
+  // whatever the label's language (page script, sendControl). Flow in Chrome
+  // asks for approval on it.
+  gmailSend?: boolean;
+  // [store review] Gmail's Schedule send (the arrow beside Send, its menu
+  // item), also gmailSend. Flow in Chrome never presses it: it hands it to
+  // the user.
+  gmailSchedule?: boolean;
+  // [pre-release review] A control in a Gmail dialog opened while composing
+  // (the schedule dialog, "Send without a subject?", Insert link), also
+  // gmailSend. Flow in Chrome hands it to the user: one could send.
+  gmailDialog?: boolean;
+  // [pre-release review] A button inside a Gmail compose that is neither a
+  // send control nor a known safe one (fields, formatting, attach/insert,
+  // close/minimize, Discard): a renamed Send in any language. Flow in Chrome
+  // hands it to the user.
+  gmailUnknownControl?: boolean;
 }
 
 export interface RawSnapshot {
@@ -188,6 +205,9 @@ const SAFE_NAVIGATION_TEXT =
  * phrase ("Next", "Continue", "Save draft").
  */
 export function isSubmitLike(el: RawElement, label: string): boolean {
+  // Gmail's Send, Send & Archive and Schedule send need the user in every
+  // language: the page script marks them, whatever their label says.
+  if (el.gmailSend || el.gmailSchedule) return true;
   if (el.kind !== "button" && el.kind !== "link") return false;
   const texts = [label, el.labels.text, el.labels.ariaLabel, el.labels.labelledBy, el.labels.title]
     .map(clean)
