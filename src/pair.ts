@@ -16,12 +16,19 @@ function render(html: string) {
 
 function askForSites() {
   render(
-    `<h1>One more step</h1><p>Let Flow open and read pages for you. It works in background tabs and hands you anything only you should do, like signing in or pressing Send.</p><button id="allow">Let Flow work on websites</button>`,
+    `<h1>Flow is connected</h1><p>One last thing: let Flow open and read pages for you. It works in background tabs and hands you anything only you should do, like signing in or pressing Send.</p><button id="allow">Let Flow work on websites</button>`,
   )
-  document.querySelector<HTMLButtonElement>("#allow")!.onclick = async () => {
-    const granted = await requestSiteAccess()
-    if (granted) done()
-    else render(`<h1>Flow can't work on websites yet</h1><p>You can allow it any time from the Flow button in the toolbar.</p>`)
+  const button = document.querySelector<HTMLButtonElement>("#allow")!
+  button.onclick = () => {
+    button.disabled = true
+    // Synchronously, inside the click: Chrome's prompt needs it.
+    let asking: Promise<boolean>
+    try {
+      asking = requestSiteAccess()
+    } catch {
+      asking = Promise.resolve(false)
+    }
+    void asking.catch(() => false).then((granted) => (granted ? done() : doneWithoutSites()))
   }
 }
 
