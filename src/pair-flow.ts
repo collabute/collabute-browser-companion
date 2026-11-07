@@ -1,10 +1,12 @@
 /**
  * The pair page's steps, apart from the DOM so they can be tested.
  *
- * Chrome only shows the "work on websites" prompt from a click on the page,
- * so the page asks for it on its one Connect click, before anything else.
- * Then the browser can go to the Collabute app and the page finishes by
- * itself; nothing is left to press when the user comes back.
+ * Chrome only shows the "work on websites" prompt from a click on the page.
+ * Started from the extension (a nonce: the app must be opened), the page asks
+ * for it on its one Connect click, then goes to the Collabute app and
+ * finishes by itself; nothing is left to press when the user comes back.
+ * Started from the app (it put a code in the link), it pairs at once, with no
+ * click, and only asks for site access afterwards.
  */
 
 export type PairView =
@@ -26,6 +28,8 @@ export interface PairFlowDeps {
   claim: () => void
   /** Pairs with a code the app put in the page's link. */
   pair: (code: string) => void
+  /** The user has answered the site-access prompt (don't ask again). */
+  askedForSites?: () => void
 }
 
 export async function startPairing(
@@ -37,11 +41,11 @@ export async function startPairing(
     deps.show("start")
     return
   }
+  if (code) {
+    deps.pair(code)
+    return
+  }
   const connect = () => {
-    if (code) {
-      deps.pair(code)
-      return
-    }
     deps.show("opening", deps.openApp)
     deps.openApp()
     deps.claim()
@@ -56,9 +60,17 @@ export async function startPairing(
     started = true
     // Ask from the click itself; a no still connects (the toolbar button
     // can allow sites later).
-    void deps
-      .requestSiteAccess()
+    let asking: Promise<boolean>
+    try {
+      asking = deps.requestSiteAccess()
+    } catch {
+      asking = Promise.resolve(false)
+    }
+    void asking
       .catch(() => false)
-      .then(connect)
+      .then(() => {
+        deps.askedForSites?.()
+        connect()
+      })
   })
 }

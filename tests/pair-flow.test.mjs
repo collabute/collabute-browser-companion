@@ -25,6 +25,7 @@ function harness({ access = false, grant = true } = {}) {
     openApp: () => log.push("openApp"),
     claim: () => log.push("claim"),
     pair: (code) => log.push(`pair:${code}`),
+    askedForSites: () => log.push("asked"),
   }
   return { deps, log, press: () => action?.() }
 }
@@ -41,7 +42,7 @@ test("without site access, one Connect click asks for it and then goes to the ap
   // The permission prompt is asked synchronously from the click (Chrome needs the gesture).
   assert.deepEqual(log, ["show:connect", "request"])
   await tick()
-  assert.deepEqual(log, ["show:connect", "request", "show:opening", "openApp", "claim"])
+  assert.deepEqual(log, ["show:connect", "request", "asked", "show:opening", "openApp", "claim"])
 })
 
 test("with site access already, it goes straight to the app with nothing to press", async () => {
@@ -51,17 +52,13 @@ test("with site access already, it goes straight to the app with nothing to pres
   assert.deepEqual(log, ["show:opening", "openApp", "claim"])
 })
 
-test("a code from the app pairs after the one click, or at once with access", async () => {
+test("a code from the app pairs at once, with no click, with or without access", async () => {
   const { startPairing } = await pairFlow()
-  const first = harness()
-  await startPairing({ code: "CODE", nonce: null }, first.deps)
-  first.press()
-  await tick()
-  assert.deepEqual(first.log, ["show:connect", "request", "pair:CODE"])
-
-  const second = harness({ access: true })
-  await startPairing({ code: "CODE", nonce: null }, second.deps)
-  assert.deepEqual(second.log, ["pair:CODE"])
+  for (const access of [false, true]) {
+    const { deps, log } = harness({ access })
+    await startPairing({ code: "CODE", nonce: null }, deps)
+    assert.deepEqual(log, ["pair:CODE"])
+  }
 })
 
 test("saying no to site access still connects", async () => {
@@ -97,4 +94,29 @@ test("opened with nothing to do, it says how to start", async () => {
   const { deps, log } = harness()
   await startPairing({ code: null, nonce: null }, deps)
   assert.deepEqual(log, ["show:start"])
+})
+
+test("a site-access prompt that throws or rejects still connects", async () => {
+  const { startPairing } = await pairFlow()
+  for (const failing of [
+    () => {
+      throw new Error("no gesture")
+    },
+    () => Promise.reject(new Error("dismissed")),
+  ]) {
+    const { deps, log, press } = harness()
+    deps.requestSiteAccess = failing
+    await startPairing({ code: null, nonce: "n".repeat(43) }, deps)
+    press()
+    await tick()
+    assert.deepEqual(log.slice(-4), ["asked", "show:opening", "openApp", "claim"])
+  }
+})
+
+test("a failing access check is treated as no access", async () => {
+  const { startPairing } = await pairFlow()
+  const { deps, log } = harness()
+  deps.hasSiteAccess = () => Promise.reject(new Error("boom"))
+  await startPairing({ code: null, nonce: "n".repeat(43) }, deps)
+  assert.deepEqual(log, ["show:connect"])
 })

@@ -7,6 +7,9 @@ const app = document.querySelector<HTMLElement>("#app")!
 const CLAIM_EVERY_MS = 1_500
 const CLAIM_FOR_MS = 5 * 60_000
 
+/** Set when the user answered the site-access prompt from the Connect click. */
+let askedForSites = false
+
 function render(html: string) {
   app.innerHTML = html
 }
@@ -22,6 +25,10 @@ function askForSites() {
   }
 }
 
+function doneWithoutSites() {
+  render(`<h1>Flow is connected</h1><p>Flow can't work on websites until you allow it. Do that any time from the Flow button in the toolbar.</p>`)
+}
+
 function done() {
   render(`<h1>Flow is connected</h1><p>You can close this tab. Ask Flow in Collabute to do something on a site you use, and it takes it from here.</p>`)
 }
@@ -30,10 +37,13 @@ function pair(code: string) {
   render(`<h1>Connecting Flow…</h1>`)
   chrome.runtime.sendMessage({ type: "PAIR", code }, async (response: { ok: boolean; error?: string }) => {
     if (!response?.ok) {
-      render(`<h1>Couldn't connect</h1><p class="error">${response?.error || "The code expired. Try Connect again."}</p>`)
+      render(`<h1>Couldn't connect</h1><p class="error"></p>`)
+      // The message comes from the gateway or an exception: text, never HTML.
+      app.querySelector(".error")!.textContent = response?.error || "The code expired. Try Connect again."
       return
     }
-    if (await hasSiteAccess()) done()
+    if (await hasSiteAccess().catch(() => false)) done()
+    else if (askedForSites) doneWithoutSites()
     else askForSites()
   })
 }
@@ -59,7 +69,7 @@ async function claim(nonce: string) {
 
 const VIEWS: Record<PairView, string> = {
   connect: `<h1>Connect Flow to Collabute</h1><p>Flow works in this browser, where you're already signed in. Chrome will ask to let Flow work on websites, then to open Collabute. Allow both, and this finishes by itself.</p><button id="action">Connect Flow</button>`,
-  opening: `<h1>Finishing in Collabute…</h1><p>Press <b>Open</b> if your browser asks to open Collabute. This page finishes by itself.</p><button id="action" class="secondary">Open Collabute again</button>`,
+  opening: `<h1>Finishing in Collabute…</h1><p>Press <b>Open</b> if your browser asks to open Collabute. If nothing opens, press the button below. This page finishes by itself.</p><button id="action">Open Collabute</button>`,
   start: `<h1>Connect Flow</h1><p>Press Connect in the Flow toolbar button to start.</p>`,
 }
 
@@ -71,7 +81,19 @@ void startPairing(
     requestSiteAccess,
     show: (view, action) => {
       render(VIEWS[view])
-      if (action) document.querySelector<HTMLButtonElement>("#action")!.onclick = action
+      const button = document.querySelector<HTMLButtonElement>("#action")
+      if (!button || !action) return
+      button.onclick = () => {
+        if (view === "connect") {
+          button.disabled = true
+          button.textContent = "Connecting…"
+        }
+        // Synchronously, inside the click: Chrome's site-access prompt needs it.
+        action()
+      }
+    },
+    askedForSites: () => {
+      askedForSites = true
     },
     // Opening an app link doesn't leave this page; the browser asks first.
     openApp: () => {
