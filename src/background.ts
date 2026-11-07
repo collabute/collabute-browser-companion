@@ -19,6 +19,11 @@ async function forget(): Promise<void> {
   await chrome.storage.local.remove(["credential", "installationId"])
 }
 
+/** A rejected credential: forget it unless a new pairing already replaced it. */
+async function forgetIfStill(credential: string): Promise<void> {
+  if ((await config()).credential === credential) await forget()
+}
+
 const executor = new ChromeExecutor()
 // DEV builds only: lets a test harness run browser calls directly.
 if (DEFAULT_GATEWAY_ORIGIN !== "https://api.collabute.ai") {
@@ -28,7 +33,7 @@ if (DEFAULT_GATEWAY_ORIGIN !== "https://api.collabute.ai") {
 const connection = new AgentConnection(executor, {
   gatewayOrigin,
   credential: async () => (await config()).credential,
-  onUnpaired: forget,
+  onUnpaired: forgetIfStill,
   onState: (state) => {
     void chrome.action.setBadgeText({ text: state === "online" ? "" : state === "unpaired" ? "!" : "…" })
     void chrome.action.setBadgeBackgroundColor({ color: "#7b8cff" })

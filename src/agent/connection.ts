@@ -19,8 +19,12 @@ export type ConnectionState = "off" | "connecting" | "online" | "unpaired"
 export interface AgentConnectionOptions {
   gatewayOrigin: () => Promise<string>
   credential: () => Promise<string | undefined>
-  /** The device credential was rejected: the browser is no longer paired. */
-  onUnpaired: () => Promise<void>
+  /**
+   * This device credential was rejected: the browser is no longer paired.
+   * Forget it only if it's still the stored one (a new pairing may have
+   * replaced it meanwhile).
+   */
+  onUnpaired: (credential: string) => Promise<void>
   onState?: (state: ConnectionState) => void
   /** Tests only. */
   io?: typeof socketIo
@@ -45,6 +49,8 @@ export class AgentConnection {
   private socketStartedAt = 0
   private lastHeardAt = 0
   private connecting: Promise<void> | null = null
+  /** Bumped by disconnect(): a connect from before it gives up. */
+  private generation = 0
   private backoffMs = MIN_BACKOFF_MS
   private retryTimer: ReturnType<typeof setTimeout> | undefined
   private state: ConnectionState = "off"
@@ -78,10 +84,11 @@ export class AgentConnection {
       }
     }
     clearTimeout(this.retryTimer)
-    this.connecting = this.connect().finally(() => {
-      this.connecting = null
+    const connecting = this.connect(this.generation).finally(() => {
+      if (this.connecting === connecting) this.connecting = null
     })
-    return this.connecting
+    this.connecting = connecting
+    return connecting
   }
 
   /** The network is back: retry at once instead of waiting out the backoff. */
@@ -93,7 +100,10 @@ export class AgentConnection {
     return this.ensure()
   }
 
+  /** Stops, including a connect that's under way (e.g. with an old credential). */
   disconnect(): void {
+    this.generation += 1
+    this.connecting = null
     clearTimeout(this.retryTimer)
     this.dropSocket()
     this.setState("off")
@@ -109,24 +119,28 @@ export class AgentConnection {
     socket.disconnect()
   }
 
-  private async connect(): Promise<void> {
+  private async connect(generation: number): Promise<void> {
+    const stale = () => generation !== this.generation
     const credential = await this.options.credential()
+    if (stale()) return
     if (!credential) {
       this.setState("unpaired")
       return
     }
     this.setState("connecting")
     const origin = await this.options.gatewayOrigin()
+    if (stale()) return
     let ticket: string
     try {
       const response = await fetch(`${origin}/api/browser-companion/agent/socket-ticket`, {
         method: "POST",
         headers: { authorization: `Bearer ${credential}` },
       })
+      if (stale()) return
       if (response.status === 401) {
         // Only a rejected credential means unpaired; anything else is a blip.
-        await this.options.onUnpaired()
-        this.setState("unpaired")
+        await this.options.onUnpaired(credential)
+        if (!stale()) this.setState("unpaired")
         return
       }
       if (!response.ok) throw new Error(`ticket ${response.status}`)
@@ -134,10 +148,12 @@ export class AgentConnection {
       if (typeof body.ticket !== "string") throw new Error("ticket missing")
       ticket = body.ticket
     } catch (error) {
+      if (stale()) return
       console.warn("[Flow] Couldn't get a socket ticket", error)
       this.retryLater()
       return
     }
+    if (stale()) return
 
     this.dropSocket()
     const io = this.options.io ?? socketIo

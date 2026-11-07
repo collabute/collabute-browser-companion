@@ -285,6 +285,53 @@ test("a browser call that throws still answers", async () => {
   ])
 })
 
+test("a connect still holding an old credential can't undo a new pairing", async () => {
+  // pair(): a connect with the old credential is waiting on its ticket when
+  // the new credential is saved and the line restarted.
+  let answerTicket
+  globalThis.fetch = () =>
+    new Promise((resolve) => {
+      answerTicket = resolve
+    })
+  const { connection, events } = setup()
+  const old = connection.ensure()
+  await flush()
+  connection.disconnect()
+  globalThis.fetch = async () => ({ status: 201, ok: true, json: async () => ({ ticket: `cbt_${"n".repeat(30)}` }) })
+  await connection.ensure()
+  assert.equal(sockets.length, 1)
+  // The old credential was revoked by the new pairing: 401, too late.
+  answerTicket({ status: 401, ok: false, json: async () => ({}) })
+  await old
+  await flush()
+  assert.equal(events.unpaired, 0)
+  assert.equal(sockets.length, 1)
+  assert.equal(sockets[0].closed, false)
+  sockets[0].open()
+  assert.equal(connection.current, "online")
+})
+
+test("an unpaired credential is reported with the credential that was rejected", async () => {
+  ticketStatus = 401
+  let rejected
+  const connection = new AgentConnection(
+    { execute: async () => ({}) },
+    {
+      gatewayOrigin: async () => "https://api.example.com",
+      credential: async () => "cbc_old",
+      onUnpaired: async (credential) => {
+        rejected = credential
+      },
+      io: () => {
+        throw new Error("no socket expected")
+      },
+      now: () => clock,
+    },
+  )
+  await connection.ensure()
+  assert.equal(rejected, "cbc_old")
+})
+
 test("disconnect() stops retrying and goes off", async () => {
   ticketStatus = 503
   const { connection } = setup()
