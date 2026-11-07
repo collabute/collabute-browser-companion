@@ -1,10 +1,18 @@
-import { io, type Socket } from "socket.io-client"
+import { io as socketIo, type Socket } from "socket.io-client"
 import type { ChromeExecutor } from "./executor"
-import type { ClientToolCall } from "./vendor/types"
+import type { ClientToolCall, ClientToolResult } from "./vendor/types"
 
 const CALL_EVENT = "browser:call"
 const RESULT_EVENT = "browser:result"
-const MAX_BACKOFF_MS = 60_000
+const MIN_BACKOFF_MS = 1_000
+/** Below the server's 60s presence window, so a blip never reads as "closed". */
+const MAX_BACKOFF_MS = 15_000
+/** The server pings every 20s; this long without a word means the line is dead. */
+const QUIET_LIMIT_MS = 50_000
+/** A socket still handshaking after this long has failed. */
+const HANDSHAKE_LIMIT_MS = 20_000
+/** Heard from this recently: the network coming back didn't break this socket. */
+const FRESH_MS = 25_000
 
 export type ConnectionState = "off" | "connecting" | "online" | "unpaired"
 
@@ -14,6 +22,10 @@ export interface AgentConnectionOptions {
   /** The device credential was rejected: the browser is no longer paired. */
   onUnpaired: () => Promise<void>
   onState?: (state: ConnectionState) => void
+  /** Tests only. */
+  io?: typeof socketIo
+  now?: () => number
+  random?: () => number
 }
 
 /**
@@ -23,18 +35,22 @@ export interface AgentConnectionOptions {
  * credential for a one-time ticket first.
  *
  * MV3 service workers stay alive while their WebSocket exchanges messages
- * (the server pings every 20s); an alarm restarts the line if Chrome
- * stopped the worker anyway.
+ * (the server pings every 20s); an alarm calls ensure() every 30s, which
+ * restarts the line if Chrome stopped the worker anyway, and replaces a
+ * socket that went quiet (sleep, Wi-Fi change) instead of waiting ~65s for
+ * socket.io to notice.
  */
 export class AgentConnection {
   private socket: Socket | null = null
+  private socketStartedAt = 0
+  private lastHeardAt = 0
   private connecting: Promise<void> | null = null
-  private backoffMs = 1_000
+  private backoffMs = MIN_BACKOFF_MS
   private retryTimer: ReturnType<typeof setTimeout> | undefined
   private state: ConnectionState = "off"
 
   constructor(
-    private readonly executor: ChromeExecutor,
+    private readonly executor: Pick<ChromeExecutor, "execute">,
     private readonly options: AgentConnectionOptions,
   ) {}
 
@@ -42,21 +58,55 @@ export class AgentConnection {
     return this.state
   }
 
-  /** Connects if paired and not already online. Safe to call often. */
+  /**
+   * Connects if paired and not already online. Safe to call often: a healthy
+   * or still-handshaking socket is left alone, a quiet one is replaced.
+   */
   ensure(): Promise<void> {
-    if (this.socket?.connected) return Promise.resolve()
-    this.connecting ??= this.connect().finally(() => {
+    if (this.connecting) return this.connecting
+    const socket = this.socket
+    if (socket) {
+      const now = this.now()
+      if (socket.connected) {
+        if (now - this.lastHeardAt <= QUIET_LIMIT_MS) return Promise.resolve()
+        console.warn("[Flow] Socket went quiet, reconnecting")
+        this.dropSocket()
+      } else if (now - this.socketStartedAt < HANDSHAKE_LIMIT_MS) {
+        return Promise.resolve()
+      } else {
+        this.dropSocket()
+      }
+    }
+    clearTimeout(this.retryTimer)
+    this.connecting = this.connect().finally(() => {
       this.connecting = null
     })
     return this.connecting
   }
 
+  /** The network is back: retry at once instead of waiting out the backoff. */
+  reconnectNow(): Promise<void> {
+    this.backoffMs = MIN_BACKOFF_MS
+    if (this.socket && !(this.socket.connected && this.now() - this.lastHeardAt <= FRESH_MS)) {
+      this.dropSocket()
+    }
+    return this.ensure()
+  }
+
   disconnect(): void {
     clearTimeout(this.retryTimer)
-    this.socket?.removeAllListeners()
-    this.socket?.disconnect()
-    this.socket = null
+    this.dropSocket()
     this.setState("off")
+  }
+
+  private dropSocket(): void {
+    const socket = this.socket
+    this.socket = null
+    if (!socket) return
+    socket.io.removeAllListeners()
+    socket.removeAllListeners()
+    socket.offAny()
+    socket.disconnect()
   }
 
   private async connect(): Promise<void> {
@@ -74,6 +124,7 @@ export class AgentConnection {
         headers: { authorization: `Bearer ${credential}` },
       })
       if (response.status === 401) {
+        // Only a rejected credential means unpaired; anything else is a blip.
         await this.options.onUnpaired()
         this.setState("unpaired")
         return
@@ -88,18 +139,30 @@ export class AgentConnection {
       return
     }
 
-    this.socket?.removeAllListeners()
-    this.socket?.disconnect()
+    this.dropSocket()
+    const io = this.options.io ?? socketIo
     const socket = io(`${origin}/ws`, {
       path: "/socket.io",
       transports: ["websocket"],
       query: { companionTicket: ticket },
-      // Each connect needs a fresh ticket, so reconnects go through connect().
+      // Each connect needs a fresh ticket, so reconnects go through connect(),
+      // and each gets its own manager (never one holding a spent ticket).
       reconnection: false,
+      forceNew: true,
+      timeout: HANDSHAKE_LIMIT_MS,
     })
     this.socket = socket
+    this.socketStartedAt = this.now()
+    this.lastHeardAt = this.socketStartedAt
+    const heard = () => {
+      if (this.socket === socket) this.lastHeardAt = this.now()
+    }
+    socket.io.on("ping", heard)
+    socket.onAny(heard)
     socket.on("connect", () => {
-      this.backoffMs = 1_000
+      if (this.socket !== socket) return
+      heard()
+      this.backoffMs = MIN_BACKOFF_MS
       this.setState("online")
     })
     socket.on("disconnect", () => {
@@ -107,23 +170,42 @@ export class AgentConnection {
       this.setState("connecting")
       this.retryLater()
     })
-    socket.on("connect_error", (error) => {
+    socket.on("connect_error", (error: Error) => {
       if (this.socket !== socket) return
       console.warn("[Flow] Socket couldn't connect", error.message)
+      this.setState("connecting")
       this.retryLater()
     })
     socket.on(CALL_EVENT, (call: ClientToolCall) => {
-      void this.executor.execute(call).then((result) => {
-        socket.emit(RESULT_EVENT, result)
-      })
+      void this.run(call).then((result) => socket.emit(RESULT_EVENT, result))
     })
+  }
+
+  /** Always answers, so the server never waits out its timeout on a crash. */
+  private async run(call: ClientToolCall): Promise<ClientToolResult> {
+    try {
+      return await this.executor.execute(call)
+    } catch (error) {
+      return {
+        callId: call?.callId,
+        ok: false,
+        error: { code: "INTERNAL", message: error instanceof Error ? error.message : String(error) },
+      }
+    }
   }
 
   private retryLater(): void {
     clearTimeout(this.retryTimer)
-    const delay = this.backoffMs
+    // Drop a failed socket now, so ensure() connects instead of waiting on it.
+    if (this.socket && !this.socket.connected) this.dropSocket()
+    const jitter = 0.8 + (this.options.random ?? Math.random)() * 0.4
+    const delay = Math.round(this.backoffMs * jitter)
     this.backoffMs = Math.min(this.backoffMs * 2, MAX_BACKOFF_MS)
     this.retryTimer = setTimeout(() => void this.ensure(), delay)
+  }
+
+  private now(): number {
+    return (this.options.now ?? Date.now)()
   }
 
   private setState(state: ConnectionState): void {

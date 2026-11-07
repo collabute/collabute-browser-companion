@@ -83,13 +83,23 @@ chrome.runtime.onMessage.addListener((message: Message, _sender, sendResponse) =
   return true
 })
 
-// Wake-ups: the socket comes back whenever Chrome restarts the worker.
+/** Every 30s, kept across worker restarts (recreating it would push it back). */
+async function ensureKeepalive(): Promise<void> {
+  if (!(await chrome.alarms.get(KEEPALIVE_ALARM))) {
+    await chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 })
+  }
+}
+
+// Wake-ups: the socket comes back whenever Chrome restarts the worker, and a
+// socket that went quiet (sleep, Wi-Fi change) is replaced.
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === KEEPALIVE_ALARM) void connection.ensure()
 })
 chrome.runtime.onStartup.addListener(() => void connection.ensure())
+// Network back: don't wait out the backoff.
+self.addEventListener("online", () => void connection.reconnectNow())
 chrome.runtime.onInstalled.addListener(async (details) => {
-  void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 })
+  void ensureKeepalive()
   void connection.ensure()
   // Just installed: pair with the desktop app. The pair page opens the app
   // (the browser asks "Open Collabute?" once) and collects the code.
@@ -97,5 +107,5 @@ chrome.runtime.onInstalled.addListener(async (details) => {
     await chrome.tabs.create({ url: pairPageUrl() })
   }
 })
-void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 })
+void ensureKeepalive()
 void connection.ensure()
