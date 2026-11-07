@@ -15,3 +15,9 @@ button:disabled { cursor: wait; opacity: .6; }
 .error { color: #fb7185; }.hint { margin-top: 14px; font-size: 11px; }
 .dot.pending { background: #7b8cff; }
 button.secondary { background: transparent; color: #a1a1aa; border: 1px solid #333338; }
+/* The pair page is a whole tab, not the 340px popup: a centered card. */
+body.page { width: auto; min-height: 100vh; display: grid; place-items: center; }
+body.page main { box-sizing: border-box; width: min(440px, calc(100vw - 32px)); padding: 28px; border: 1px solid #2a2a2e; border-radius: 14px; background: #1b1b1e; }
+body.page h1 { font-size: 20px; }
+body.page p { font-size: 14px; }
+body.page button { padding: 12px; font-size: 14px; }

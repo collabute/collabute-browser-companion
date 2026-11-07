@@ -1,3 +1,4 @@
+import { startPairing, type PairView } from "./pair-flow"
 import { hasSiteAccess, requestSiteAccess } from "./permissions"
 import { DEFAULT_GATEWAY_ORIGIN, desktopPairLink } from "./shared"
 
@@ -22,7 +23,7 @@ function askForSites() {
 }
 
 function done() {
-  render(`<h1>Flow is in your browser</h1><p>You can close this tab. Ask Flow to do something on a site you use, and it will take it from here.</p>`)
+  render(`<h1>Flow is connected</h1><p>You can close this tab. Ask Flow in Collabute to do something on a site you use, and it takes it from here.</p>`)
 }
 
 function pair(code: string) {
@@ -56,21 +57,29 @@ async function claim(nonce: string) {
   render(`<h1>Collabute didn't answer</h1><p>Make sure the Collabute app is open and signed in, then press Connect in the Flow toolbar button.</p>`)
 }
 
-const code = params.get("code")
-const nonce = params.get("nonce")
-if (code) {
-  pair(code)
-} else if (nonce) {
-  const link = desktopPairLink(nonce)
-  render(
-    `<h1>Connect Flow</h1><p>Your browser will ask to open Collabute. Press <b>Open</b>, and this page finishes by itself.</p><button id="open">Open Collabute</button>`,
-  )
-  document.querySelector<HTMLButtonElement>("#open")!.onclick = () => {
-    location.href = link
-  }
-  // Opening an app link doesn't leave this page; the browser asks first.
-  location.href = link
-  void claim(nonce)
-} else {
-  render(`<h1>Connect Flow</h1><p>Press Connect in the Flow toolbar button to start.</p>`)
+const VIEWS: Record<PairView, string> = {
+  connect: `<h1>Connect Flow to Collabute</h1><p>Flow works in this browser, where you're already signed in. Chrome will ask to let Flow work on websites, then to open Collabute. Allow both, and this finishes by itself.</p><button id="action">Connect Flow</button>`,
+  opening: `<h1>Finishing in Collabute…</h1><p>Press <b>Open</b> if your browser asks to open Collabute. This page finishes by itself.</p><button id="action" class="secondary">Open Collabute again</button>`,
+  start: `<h1>Connect Flow</h1><p>Press Connect in the Flow toolbar button to start.</p>`,
 }
+
+const nonce = params.get("nonce")
+void startPairing(
+  { code: params.get("code"), nonce },
+  {
+    hasSiteAccess,
+    requestSiteAccess,
+    show: (view, action) => {
+      render(VIEWS[view])
+      if (action) document.querySelector<HTMLButtonElement>("#action")!.onclick = action
+    },
+    // Opening an app link doesn't leave this page; the browser asks first.
+    openApp: () => {
+      if (nonce) location.href = desktopPairLink(nonce)
+    },
+    claim: () => {
+      if (nonce) void claim(nonce)
+    },
+    pair,
+  },
+)
