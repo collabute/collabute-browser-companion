@@ -17,7 +17,7 @@ pnpm run package:store           # builds again and writes release/collabute-bro
 Before you upload:
 
 - `dist/manifest.json` `version` equals `package.json` `version` (the build copies it), and that version is above the published one.
-- The package was built for production: `pnpm build` or `pnpm run package:store` with no `COLLABUTE_GATEWAY_ORIGIN` set. Never upload a `build:dev` package.
+- The package was built for production: `pnpm build` or `pnpm run package:store` with no `COLLABUTE_GATEWAY_ORIGIN` set. Never upload a `build:local` package.
 - The permissions haven't changed: `storage`, `alarms`, `tabs`, `tabGroups`, `scripting`, host permission `https://api.collabute.ai/*`, and optional `<all_urls>` (`tests/manifest.test.mjs` checks this). If they change, update the privacy answers in `store-listing.md` before you submit.
 
 Upload the ZIP from `release/` in the Chrome Web Store Developer Dashboard. The publisher is the Collabute-owned developer account, with two-step verification on.

@@ -28,10 +28,10 @@ export type CompanionConfig = {
   gatewayOrigin?: string
 }
 
-export function gatewayEnvironmentLabel(origin: string): "DEV" | "PRODUCTION" {
+export function gatewayEnvironmentLabel(origin: string): "LOCAL" | "PRODUCTION" {
   try {
     const hostname = new URL(origin).hostname.toLocaleLowerCase()
-    return hostname.includes("-dev.") || hostname.startsWith("dev.") ? "DEV" : "PRODUCTION"
+    return hostname === "localhost" || hostname === "127.0.0.1" ? "LOCAL" : "PRODUCTION"
   } catch {
     return "PRODUCTION"
   }

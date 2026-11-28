@@ -25,7 +25,7 @@ async function forgetIfStill(credential: string): Promise<void> {
 }
 
 const executor = new ChromeExecutor()
-// DEV builds only: lets a test harness run browser calls directly.
+// Non-production (local) builds only: lets a test harness run browser calls directly.
 if (DEFAULT_GATEWAY_ORIGIN !== "https://api.collabute.ai") {
   ;(globalThis as { __flowExecute?: unknown }).__flowExecute = (call: Parameters<ChromeExecutor["execute"]>[0]) =>
     executor.execute(call)
