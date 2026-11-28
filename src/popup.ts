@@ -7,7 +7,7 @@ type Status = { connected?: boolean; online?: boolean; gatewayOrigin?: string; c
 
 function badge(gatewayOrigin: string) {
   const environment = gatewayEnvironmentLabel(gatewayOrigin)
-  return environment === "DEV" ? `<span class="environment dev">DEV</span>` : ""
+  return environment === "LOCAL" ? `<span class="environment local">LOCAL</span>` : ""
 }
 
 function render(status: Status) {

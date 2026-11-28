@@ -14,12 +14,10 @@ async function sharedModule() {
   return import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`)
 }
 
-test("gatewayEnvironmentLabel makes DEV and production pairing visible", async () => {
+test("gatewayEnvironmentLabel makes local and production pairing visible", async () => {
   const { gatewayEnvironmentLabel } = await sharedModule()
 
-  assert.equal(
-    gatewayEnvironmentLabel("https://collabute-gateway-dev.up.railway.app"),
-    "DEV",
-  )
+  assert.equal(gatewayEnvironmentLabel("http://localhost:8080"), "LOCAL")
+  assert.equal(gatewayEnvironmentLabel("http://127.0.0.1:8080"), "LOCAL")
   assert.equal(gatewayEnvironmentLabel("https://api.collabute.ai"), "PRODUCTION")
 })

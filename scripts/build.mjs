@@ -3,8 +3,9 @@ import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 
 const outdir = "dist"
 const gatewayOrigin = process.env.COLLABUTE_GATEWAY_ORIGIN || "https://api.collabute.ai"
-// The desktop app's URL scheme for this environment (collabute-dev on DEV).
-const protocol = process.env.COLLABUTE_PROTOCOL || (gatewayOrigin === "https://api.collabute.ai" ? "collabute" : "collabute-dev")
+// The desktop app's URL scheme: collabute:// for both PROD and a local
+// `bun run dev` desktop app. COLLABUTE_PROTOCOL overrides it.
+const protocol = process.env.COLLABUTE_PROTOCOL || "collabute"
 await rm(outdir, { recursive: true, force: true })
 await mkdir(outdir, { recursive: true })
 await cp("static", outdir, { recursive: true })
@@ -16,9 +17,6 @@ const [manifestSource, packageSource] = await Promise.all([
 const manifest = JSON.parse(manifestSource)
 manifest.version = JSON.parse(packageSource).version
 const appOrigins = ["https://collabute.ai/*", "https://www.collabute.ai/*"]
-if (gatewayOrigin !== "https://api.collabute.ai") {
-  appOrigins.push("https://dev.collabute.ai/*")
-}
 manifest.externally_connectable.matches = appOrigins
 manifest.web_accessible_resources[0].matches = appOrigins
 const gatewayHostPermission = `${new URL(gatewayOrigin).origin}/*`

@@ -10,8 +10,10 @@ It does not read captions, participant email addresses, meeting audio, video, or
 
 ```bash
 pnpm install
-pnpm run build:dev
+pnpm run build:local   # gateway at http://localhost:8080
 ```
+
+`pnpm build` targets production (`https://api.collabute.ai`).
 
 Load `dist/` as an unpacked extension in `chrome://extensions`. Start setup from Collabute Meeting Notetaker, then use the one-time pairing code in the extension popup.
 
